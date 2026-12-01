@@ -27,9 +27,14 @@ var azureFoundryIQCompilerScenario = connectorCompilerScenario{
 	"azure-foundry-iq", []string{"knowledge-base__knowledge_base_retrieve"}, "FOUNDRY_IQ_SEARCH_ACCESS_TOKEN", "create-issue",
 }
 
+var azureFoundryToolboxCompilerScenario = connectorCompilerScenario{
+	"azure-foundry-toolbox", []string{"toolbox__web_search"}, "FOUNDRY_TOOLBOX_ACCESS_TOKEN", "create-issue",
+}
+
 var connectorCompilerScenarios = []connectorCompilerScenario{
 	{"azure-ai-gateway", nil, "", "create-issue"},
 	azureFoundryIQCompilerScenario,
+	azureFoundryToolboxCompilerScenario,
 	{"azure-monitor", []string{"get_activity_count"}, "AZURE_MONITOR_READ_ACCESS_TOKEN", "create-issue"},
 	{"asana", []string{"get_task"}, "ASANA_READ_ACCESS_TOKEN", "asana-add-comment"},
 	{"linear", []string{"get-issue", "list-comments"}, "LINEAR_READ_API_KEY", "linear-add-comment"},
