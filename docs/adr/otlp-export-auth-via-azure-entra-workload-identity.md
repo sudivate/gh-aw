@@ -149,7 +149,7 @@ This is simpler to inline, but it creates two copies of security-sensitive valid
 - JavaScript:
   - `exchange_otlp_azure_workload_identity.test.cjs`, which covers the request shape, sovereign cloud, masking order, `expires-at`, fail-closed validation, HTTP errors, non-chained fetch errors, and malformed responses;
   - the existing `connector_azure_oidc.test.cjs` and `setup_sh_file_lists.test.cjs` for the refactor.
-- Manual validation, not yet performed: run a workflow against a test DCR and confirm traces and logs ingestion, a 401 without the federated credential, and a 403 without the role assignment.
+- Manual validation, performed against a test DCE and DCR with `http/protobuf` and metrics disabled: spans from every job (setup and conclusion) and from the MCP gateway arrived in the `OTelSpans` table. The first attempt failed with HTTP 401 because the federated credential used the classic `repo:<owner>/<repo>:...` subject, while the repository emitted immutable OIDC subjects (`repo:<owner>@<owner-id>/<repo>@<repo-id>:...`). Matching the subject fixed it. Logs ingestion and the 403 path (no role assignment) were not exercised.
 
 ---
 

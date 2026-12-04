@@ -215,7 +215,7 @@ Literal `azure-tenant-id` and `azure-client-id` values are validated as GUIDs at
 
 Azure setup:
 
-1. Create an app registration or a user-assigned managed identity, and add a federated credential with issuer `https://token.actions.githubusercontent.com`, audience `api://AzureADTokenExchange`, and a subject that matches the workflow (for example `repo:<owner>/<repo>:ref:refs/heads/main`, or an environment subject).
+1. Create an app registration or a user-assigned managed identity, and add a federated credential with issuer `https://token.actions.githubusercontent.com`, audience `api://AzureADTokenExchange`, and a subject that exactly matches the workflow's OIDC `sub` claim (for example `repo:<owner>/<repo>:ref:refs/heads/main`, or an environment subject). Repositories that use immutable OIDC subjects emit `repo:<owner>@<owner-id>/<repo>@<repo-id>:ref:refs/heads/main` instead; check the format with `gh api repos/<owner>/<repo>/actions/oidc/customization/sub`. A subject mismatch causes the token exchange to fail with HTTP 401.
 2. Assign the **Monitoring Metrics Publisher** role on the Data Collection Rule to that identity. Without a token, Azure Monitor returns HTTP 401; with a token whose identity lacks the role, it returns HTTP 403.
 
 Limitations:
