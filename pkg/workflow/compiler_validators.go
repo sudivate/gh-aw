@@ -311,6 +311,7 @@ func (c *Compiler) validateCoreToolConfiguration(workflowData *WorkflowData, mar
 		{logMessage: "Validating private-to-public-flows server IDs", validateFn: func() error { return validatePrivateToPublicFlowsServerIDs(workflowData) }},
 		{logMessage: "Validating WIF engine auth required fields", validateFn: func() error { return c.validateWIFEngineAuth(workflowData) }},
 		{logMessage: "Validating OTLP workload identity configuration", validateFn: func() error { return validateOTLPWorkloadIdentity(workflowData) }},
+		{logMessage: "Validating OTLP metrics URLs", validateFn: func() error { return validateOTLPMetricsURLs(workflowData) }},
 		{logMessage: "Validating default AI credits pricing values", validateFn: func() error { return validateDefaultAiCreditsPricing(workflowData) }},
 		{logMessage: "Validating enclaves configuration", validateFn: func() error { return validateEnclavesConfig(workflowData) }},
 		{logMessage: "Validating drive-memory runtime", validateFn: func() error { return validateDriveMemoryRuntime(workflowData) }},
@@ -1147,10 +1148,21 @@ const otlpGoogleWorkloadIdentityExample = "\n\nobservability:\n  otlp:\n    work
 
 const otlpAzureWorkloadIdentityExample = "\n\nobservability:\n  otlp:\n    workload-identity:\n      provider: azure\n      azure-tenant-id: ${{ vars.AZURE_TENANT_ID }}\n      azure-client-id: ${{ vars.AZURE_CLIENT_ID }}"
 
-var (
-	otlpAzureGUIDPattern  = regexp.MustCompile(`^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$`)
-	otlpAzureScopePattern = regexp.MustCompile(`^(?:(?:https|api)://[A-Za-z0-9.-]+(?:/[A-Za-z0-9._~-]+)*|[0-9a-fA-F-]{36})/\.default$`)
-)
+var otlpAzureGUIDPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$`)
+
+// validateOTLPMetricsURLs requires static metrics URLs to use https, or http to a
+// loopback collector, because they receive the same credentials as the endpoint URL.
+func validateOTLPMetricsURLs(workflowData *WorkflowData) error {
+	entries, _ := resolveOTLPEndpointEntries(workflowData)
+	for _, entry := range entries {
+		metricsURL := strings.TrimSpace(entry.MetricsURL)
+		if metricsURL == "" || containsExpression(metricsURL) || isOTLPSecureTransportURL(metricsURL) {
+			continue
+		}
+		return errors.New("observability.otlp metrics-url and metrics-endpoint must use https:// (http:// is only allowed for localhost collectors). Example:\n\nobservability:\n  otlp:\n    endpoint:\n      url: https://collector.example.com/v1/traces\n      metrics-url: https://metrics.example.com/v1/metrics")
+	}
+	return nil
+}
 
 func validateOTLPWorkloadIdentity(workflowData *WorkflowData) error {
 	workloadIdentity := getOTLPWorkloadIdentity(workflowData.ParsedFrontmatter, workflowData.RawFrontmatter)
@@ -1166,7 +1178,7 @@ func validateOTLPWorkloadIdentity(workflowData *WorkflowData) error {
 		}
 	case "azure":
 		example = otlpAzureWorkloadIdentityExample
-		if err := validateOTLPAzureWorkloadIdentity(workloadIdentity); err != nil {
+		if err := validateOTLPAzureWorkloadIdentity(workflowData, workloadIdentity); err != nil {
 			return err
 		}
 	default:
@@ -1195,7 +1207,7 @@ func validateOTLPGoogleWorkloadIdentity(workloadIdentity *OTLPWorkloadIdentityCo
 	return nil
 }
 
-func validateOTLPAzureWorkloadIdentity(workloadIdentity *OTLPWorkloadIdentityConfig) error {
+func validateOTLPAzureWorkloadIdentity(workflowData *WorkflowData, workloadIdentity *OTLPWorkloadIdentityConfig) error {
 	var missing []string
 	if strings.TrimSpace(workloadIdentity.TenantID) == "" {
 		missing = append(missing, "azure-tenant-id")
@@ -1215,11 +1227,23 @@ func validateOTLPAzureWorkloadIdentity(workloadIdentity *OTLPWorkloadIdentityCon
 			return fmt.Errorf("observability.otlp.workload-identity.%s must be a GUID or a GitHub Actions expression such as ${{ vars.AZURE_%s }}", name, strings.ToUpper(strings.ReplaceAll(name, "-", "_")))
 		}
 	}
-	if scope := strings.TrimSpace(workloadIdentity.Scope); scope != "" && !containsExpression(scope) && !otlpAzureScopePattern.MatchString(scope) {
-		return fmt.Errorf("observability.otlp.workload-identity.azure-scope must be a resource scope ending in /.default (default %s)", otlpAzureDefaultScope)
-	}
-	if _, ok := otlpAzureAuthorityHosts[otlpAzureCloud(workloadIdentity)]; !ok {
+	cloud := otlpAzureCloud(workloadIdentity)
+	if _, ok := otlpAzureAuthorityHosts[cloud]; !ok {
 		return errors.New("observability.otlp.workload-identity.azure-cloud must be public, usgovernment, or china")
+	}
+	monitorScope := otlpAzureMonitorScope(cloud)
+	if scope := strings.TrimSpace(workloadIdentity.Scope); scope != "" && !containsExpression(scope) && !strings.EqualFold(scope, monitorScope) {
+		return fmt.Errorf("observability.otlp.workload-identity.azure-scope must be the Azure Monitor scope %s for azure-cloud %s; omit it to use the default", monitorScope, cloud)
+	}
+	entries, _ := resolveOTLPEndpointEntries(workflowData)
+	for _, entry := range entries {
+		for _, target := range []string{entry.URL, entry.MetricsURL} {
+			target = strings.TrimSpace(target)
+			if target == "" || containsExpression(target) || isOTLPAzureMonitorURL(target, cloud) {
+				continue
+			}
+			return fmt.Errorf("observability.otlp endpoints receive the Azure workload identity token, so url and metrics-url must be https:// Azure Monitor ingestion URLs ending in .%s (or a localhost collector)", otlpAzureMonitorDomains[cloud])
+		}
 	}
 	return nil
 }

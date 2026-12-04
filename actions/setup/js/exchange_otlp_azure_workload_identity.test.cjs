@@ -26,7 +26,7 @@ function jsonResponse(body, init = {}) {
   };
 }
 
-const ENV_KEYS = ["GH_AW_OTLP_OIDC_TOKEN", "GH_AW_OTLP_AZURE_TENANT_ID", "GH_AW_OTLP_AZURE_CLIENT_ID", "GH_AW_OTLP_AZURE_SCOPE", "GH_AW_OTLP_AZURE_CLOUD"];
+const ENV_KEYS = ["GH_AW_OTLP_OIDC_TOKEN", "GH_AW_OTLP_AZURE_TENANT_ID", "GH_AW_OTLP_AZURE_CLIENT_ID", "GH_AW_OTLP_AZURE_SCOPE", "GH_AW_OTLP_AZURE_CLOUD", "GH_AW_OTLP_ENDPOINTS"];
 
 describe("exchange_otlp_azure_workload_identity", () => {
   /** @type {any} */
@@ -88,6 +88,44 @@ describe("exchange_otlp_azure_workload_identity", () => {
     expect(new URLSearchParams(options.body.toString()).get("scope")).toBe("https://monitor.azure.us/.default");
   });
 
+  it("defaults to the Azure Monitor scope of the selected cloud", async () => {
+    process.env.GH_AW_OTLP_AZURE_CLOUD = "china";
+    fetchMock.mockResolvedValueOnce(jsonResponse({ access_token: "cn-token", token_type: "Bearer", expires_in: 3600 }));
+
+    await main();
+
+    const [url, options] = fetchMock.mock.calls[0];
+    expect(url).toBe(`https://login.chinacloudapi.cn/${TENANT}/oauth2/v2.0/token`);
+    expect(new URLSearchParams(options.body.toString()).get("scope")).toBe("https://monitor.azure.cn/.default");
+  });
+
+  it("accepts Azure Monitor ingestion and loopback endpoints", async () => {
+    process.env.GH_AW_OTLP_ENDPOINTS = JSON.stringify([
+      {
+        url: "https://dce.example.ingest.monitor.azure.com/dataCollectionRules/dcr-placeholder/streams/Microsoft-OTLP-Traces/otlp",
+        metrics_url: "https://dce.example.metrics.ingest.monitor.azure.com/dataCollectionRules/dcr-placeholder/streams/Microsoft-OTLP-Metrics/otlp",
+      },
+      { url: "http://localhost:4318" },
+      { url: "http://127.0.0.1:4318", metrics_url: "http://[::1]:4318" },
+    ]);
+    fetchMock.mockResolvedValueOnce(jsonResponse({ access_token: "t", token_type: "Bearer", expires_in: 60 }));
+
+    await expect(main()).resolves.toBe("t");
+  });
+
+  it.each([
+    ["plain http", { url: "http://dce.example.ingest.monitor.azure.com/otlp" }],
+    ["non-Monitor host", { url: "https://collector.example.com/v1/traces" }],
+    ["lookalike host", { url: "https://evilmonitor.azure.com.example.net/otlp" }],
+    ["userinfo", { url: "https://user:pass@dce.example.ingest.monitor.azure.com/otlp" }],
+    ["other-cloud host", { url: "https://dce.example.ingest.monitor.azure.us/otlp" }],
+    ["non-Monitor metrics URL", { url: "https://dce.example.ingest.monitor.azure.com/otlp", metrics_url: "https://metrics.example.com/v1/metrics" }],
+  ])("refuses to issue a token for an endpoint with %s", async (_name, entry) => {
+    process.env.GH_AW_OTLP_ENDPOINTS = JSON.stringify([entry]);
+
+    await expect(main()).rejects.toThrow("Refusing Azure workload identity token exchange");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
   it("prefers the inlined helpers published on globalThis", async () => {
     const helpers = req("./azure_entra_token.cjs");
     const build = vi.fn(helpers.buildAzureEntraTokenRequest);

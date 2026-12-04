@@ -14197,7 +14197,7 @@
                 },
                 "azure-scope": {
                   "type": "string",
-                  "description": "azure only: Entra resource scope for the access token (default https://monitor.azure.com/.default)."
+                  "description": "azure only: Entra resource scope for the access token. Must be the Azure Monitor scope of azure-cloud (default https://monitor.azure.com/.default; https://monitor.azure.us/.default for usgovernment; https://monitor.azure.cn/.default for china)."
                 },
                 "azure-cloud": {
                   "type": "string",

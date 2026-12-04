@@ -10,7 +10,7 @@
  * - GH_AW_OTLP_OIDC_TOKEN: the GitHub OIDC token minted for the federated credential audience
  * - GH_AW_OTLP_AZURE_TENANT_ID: Entra tenant ID (GUID)
  * - GH_AW_OTLP_AZURE_CLIENT_ID: app registration or user-assigned managed identity client ID (GUID)
- * - GH_AW_OTLP_AZURE_SCOPE: resource scope (default https://monitor.azure.com/.default)
+ * - GH_AW_OTLP_AZURE_SCOPE: Azure Monitor scope for the cloud (default https://monitor.azure.com/.default for public)
  * - GH_AW_OTLP_AZURE_CLOUD: public (default), usgovernment, or china
  *
  * Sets the resulting access token as the step output "token" (masked) and the
@@ -18,7 +18,55 @@
  * response bodies are never logged.
  */
 
-const AZURE_MONITOR_DEFAULT_SCOPE = "https://monitor.azure.com/.default";
+const AZURE_MONITOR_DOMAINS = Object.freeze({ public: "monitor.azure.com", usgovernment: "monitor.azure.us", china: "monitor.azure.cn" });
+
+/** @param {string} host */
+function isLoopbackHost(host) {
+  return ["localhost", "127.0.0.1", "[::1]", "::1"].includes(host.toLowerCase());
+}
+
+/**
+ * Reports whether a URL may receive the Azure Monitor token: https to an Azure
+ * Monitor ingestion host for the cloud, or a loopback collector.
+ * @param {unknown} raw
+ * @param {string} domain
+ */
+function isAllowedTokenTarget(raw, domain) {
+  if (typeof raw !== "string" || !raw.trim()) return true;
+  let url;
+  try {
+    url = new URL(raw.trim());
+  } catch {
+    return false;
+  }
+  if (url.username || url.password) return false;
+  const host = url.hostname.toLowerCase();
+  if (isLoopbackHost(host)) return url.protocol === "https:" || url.protocol === "http:";
+  return url.protocol === "https:" && host.endsWith(`.${domain}`);
+}
+
+/**
+ * Validates every configured OTLP endpoint before a token is issued for it.
+ * @param {string} domain
+ */
+function assertEndpointsAcceptToken(domain) {
+  const raw = process.env.GH_AW_OTLP_ENDPOINTS || "";
+  if (!raw) return;
+  /** @type {any} */
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return;
+  }
+  if (!Array.isArray(parsed)) return;
+  for (const entry of parsed) {
+    if (!entry || typeof entry !== "object") continue;
+    if (!isAllowedTokenTarget(entry.url, domain) || !isAllowedTokenTarget(entry.metrics_url, domain)) {
+      throw new Error(`Refusing Azure workload identity token exchange: every OTLP url and metrics-url must be an https:// Azure Monitor ingestion URL ending in .${domain} (or a localhost collector)`);
+    }
+  }
+}
 
 /**
  * The compiler inlines azure_entra_token.cjs ahead of this script and publishes
@@ -43,16 +91,29 @@ async function main() {
   }
   maskSecret(oidcToken);
 
-  const cloud = (process.env.GH_AW_OTLP_AZURE_CLOUD || "public").trim();
+  const cloud = (process.env.GH_AW_OTLP_AZURE_CLOUD || "public").trim().toLowerCase();
+  const domain = Object.hasOwn(AZURE_MONITOR_DOMAINS, cloud) ? AZURE_MONITOR_DOMAINS[/** @type {keyof typeof AZURE_MONITOR_DOMAINS} */ cloud] : "";
+  if (!domain) {
+    throw new Error("Invalid Azure workload identity configuration. azure-cloud must be public, usgovernment, or china");
+  }
+  const monitorScope = `https://${domain}/.default`;
+  const scope = (process.env.GH_AW_OTLP_AZURE_SCOPE || monitorScope).trim();
+  if (scope.toLowerCase() !== monitorScope) {
+    throw new Error(`Invalid Azure workload identity configuration. azure-scope must be ${monitorScope} for azure-cloud ${cloud}`);
+  }
+  assertEndpointsAcceptToken(domain);
+
   const request = entra.buildAzureEntraTokenRequest({
     tenant: (process.env.GH_AW_OTLP_AZURE_TENANT_ID || "").trim(),
     client: (process.env.GH_AW_OTLP_AZURE_CLIENT_ID || "").trim(),
-    scope: (process.env.GH_AW_OTLP_AZURE_SCOPE || AZURE_MONITOR_DEFAULT_SCOPE).trim(),
+    scope,
     cloud,
     assertion: oidcToken,
   });
   if (!request) {
-    throw new Error("Invalid Azure workload identity configuration. Verify observability.otlp.workload-identity.azure-tenant-id and azure-client-id are GUIDs, azure-scope ends with /.default, and azure-cloud is public, usgovernment, or china");
+    throw new Error(
+      "Invalid Azure workload identity configuration. Verify observability.otlp.workload-identity.azure-tenant-id and azure-client-id are GUIDs, azure-scope ends with /.default, and azure-cloud is public, usgovernment, or china"
+    );
   }
 
   const started = Date.now();

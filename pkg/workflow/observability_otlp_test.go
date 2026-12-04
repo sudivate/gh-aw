@@ -2513,7 +2513,9 @@ func TestValidateOTLPWorkloadIdentity(t *testing.T) {
 		{"missing tenant and client", map[string]any{"provider": "azure"}, "requires azure-tenant-id, azure-client-id"},
 		{"invalid tenant", map[string]any{"provider": "azure", "azure-tenant-id": "contoso", "azure-client-id": clientID}, "azure-tenant-id must be a GUID"},
 		{"invalid client", map[string]any{"provider": "azure", "azure-tenant-id": tenantID, "azure-client-id": "not-a-guid"}, "azure-client-id must be a GUID"},
-		{"invalid scope", map[string]any{"provider": "azure", "azure-tenant-id": tenantID, "azure-client-id": clientID, "azure-scope": "https://monitor.azure.com"}, "azure-scope must be a resource scope ending in /.default"},
+		{"invalid scope", map[string]any{"provider": "azure", "azure-tenant-id": tenantID, "azure-client-id": clientID, "azure-scope": "https://monitor.azure.com"}, "azure-scope must be the Azure Monitor scope https://monitor.azure.com/.default"},
+		{"non-Monitor scope", map[string]any{"provider": "azure", "azure-tenant-id": tenantID, "azure-client-id": clientID, "azure-scope": "https://management.azure.com/.default"}, "azure-scope must be the Azure Monitor scope"},
+		{"other-cloud scope", map[string]any{"provider": "azure", "azure-tenant-id": tenantID, "azure-client-id": clientID, "azure-scope": "https://monitor.azure.com/.default", "azure-cloud": "china"}, "https://monitor.azure.cn/.default for azure-cloud china"},
 		{"invalid cloud", map[string]any{"provider": "azure", "azure-tenant-id": tenantID, "azure-client-id": clientID, "azure-cloud": "germany"}, "azure-cloud must be public, usgovernment, or china"},
 		{"service account", map[string]any{"provider": "azure", "azure-tenant-id": tenantID, "azure-client-id": clientID, "service-account": "sa@example.iam.gserviceaccount.com"}, "service-account is only supported with provider: google"},
 		{"google with azure fields", map[string]any{"provider": "google", "audience": "projects/1/locations/global/workloadIdentityPools/p/providers/gh", "azure-tenant-id": tenantID, "azure-cloud": "public"}, "fields azure-cloud, azure-tenant-id are only supported with provider: azure"},
@@ -2524,6 +2526,47 @@ func TestValidateOTLPWorkloadIdentity(t *testing.T) {
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tt.want)
 		})
+	}
+
+	azureIdentity := map[string]any{"provider": "azure", "azure-tenant-id": tenantID, "azure-client-id": clientID}
+	const monitorURL = "https://dce.example.ingest.monitor.azure.com/dataCollectionRules/dcr-placeholder/streams/Microsoft-OTLP-Traces/otlp"
+	for name, endpoint := range map[string]any{
+		"monitor url and metrics url": map[string]any{"url": monitorURL, "metrics-url": "https://dce.example.metrics.ingest.monitor.azure.com/otlp"},
+		"loopback collector":          "http://localhost:4318",
+		"expression url":              "${{ vars.OTLP_URL }}",
+	} {
+		t.Run("azure accepts endpoint "+name, func(t *testing.T) {
+			assert.NoError(t, validateOTLPWorkloadIdentity(newData(azureIdentity, map[string]any{"endpoint": endpoint})))
+		})
+	}
+	for name, endpoint := range map[string]any{
+		"plain http":          "http://dce.example.ingest.monitor.azure.com/otlp",
+		"non-Monitor host":    "https://collector.example.com/v1/traces",
+		"lookalike host":      "https://monitor.azure.com.example.net/otlp",
+		"userinfo":            "https://user:pass@dce.example.ingest.monitor.azure.com/otlp",
+		"non-Monitor metrics": map[string]any{"url": monitorURL, "metrics-url": "https://metrics.example.com/v1/metrics"},
+	} {
+		t.Run("azure rejects endpoint "+name, func(t *testing.T) {
+			err := validateOTLPWorkloadIdentity(newData(azureIdentity, map[string]any{"endpoint": endpoint}))
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "must be https:// Azure Monitor ingestion URLs ending in .monitor.azure.com")
+		})
+	}
+}
+
+// TestValidateOTLPMetricsURLs verifies metrics URLs cannot send credentials over plain http.
+func TestValidateOTLPMetricsURLs(t *testing.T) {
+	newData := func(endpoint map[string]any) *WorkflowData {
+		return &WorkflowData{RawFrontmatter: map[string]any{"observability": map[string]any{"otlp": map[string]any{"endpoint": endpoint}}}}
+	}
+	for _, metricsURL := range []string{"https://metrics.example.com/v1/metrics", "http://localhost:4318/v1/metrics", "http://127.0.0.1:4318", "${{ vars.METRICS_URL }}"} {
+		assert.NoError(t, validateOTLPMetricsURLs(newData(map[string]any{"url": "https://a.example.com", "metrics-url": metricsURL})), metricsURL)
+	}
+	assert.NoError(t, validateOTLPMetricsURLs(newData(map[string]any{"url": "http://collector.internal:4318"})), "endpoint url scheme is unchanged")
+	for _, metricsURL := range []string{"http://metrics.example.com/v1/metrics", "ftp://metrics.example.com", "not a url"} {
+		err := validateOTLPMetricsURLs(newData(map[string]any{"url": "https://a.example.com", "metrics-url": metricsURL}))
+		require.Error(t, err, metricsURL)
+		assert.Contains(t, err.Error(), "must use https://")
 	}
 }
 

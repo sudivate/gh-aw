@@ -25548,8 +25548,10 @@ observability:
       # (optional)
       azure-client-id: "example-value"
 
-      # azure only: Entra resource scope for the access token (default
-      # https://monitor.azure.com/.default).
+      # azure only: Entra resource scope for the access token. Must be the Azure Monitor
+      # scope of azure-cloud (default https://monitor.azure.com/.default;
+      # https://monitor.azure.us/.default for usgovernment;
+      # https://monitor.azure.cn/.default for china).
       # (optional)
       azure-scope: "example-value"
 

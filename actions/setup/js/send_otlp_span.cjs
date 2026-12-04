@@ -1322,6 +1322,24 @@ function getOTLPIfMissingMode(value) {
  * default (endpoint set, headers secret unset) can never leak telemetry before
  * the agent job's check_otlp_default_credentials.sh step runs, because that
  * step only runs in one job while this function runs in all of them.
+/**
+ * Metrics URLs receive the endpoint credentials, so they must use https, or http
+ * to a loopback collector.
+ * @param {string} raw
+ * @returns {boolean}
+ */
+function isSecureOTLPTransportURL(raw) {
+  let url;
+  try {
+    url = new URL(raw.trim());
+  } catch {
+    return false;
+  }
+  if (url.protocol === "https:") return true;
+  return url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname.toLowerCase());
+}
+
+/**
  *
  * @returns {OTLPEndpointEntry[]}
  */
@@ -1350,7 +1368,7 @@ function parseOTLPEndpoints() {
         .map(e => ({
           url: e.url,
           ...(typeof e.headers === "string" && e.headers ? { headers: e.headers } : {}),
-          ...(typeof e.metrics_url === "string" && e.metrics_url.trim() ? { metrics_url: e.metrics_url.trim() } : {}),
+          ...(typeof e.metrics_url === "string" && isSecureOTLPTransportURL(e.metrics_url) ? { metrics_url: e.metrics_url.trim() } : {}),
         }));
       return valid;
     }

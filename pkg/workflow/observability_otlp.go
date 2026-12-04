@@ -255,6 +255,53 @@ var otlpAzureAuthorityHosts = map[string]string{
 	"china":        "login.chinacloudapi.cn",
 }
 
+// otlpAzureMonitorDomains maps Azure clouds to their Azure Monitor resource domains.
+// The Entra scope and every OTLP ingestion host that receives the token must use it.
+var otlpAzureMonitorDomains = map[string]string{
+	"public":       "monitor.azure.com",
+	"usgovernment": "monitor.azure.us",
+	"china":        "monitor.azure.cn",
+}
+
+// isOTLPLoopbackHost reports whether host is a local collector on the runner.
+func isOTLPLoopbackHost(host string) bool {
+	switch strings.ToLower(host) {
+	case "localhost", "127.0.0.1", "::1":
+		return true
+	}
+	return false
+}
+
+// isOTLPSecureTransportURL reports whether raw uses https, or http to a loopback collector.
+func isOTLPSecureTransportURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return false
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https":
+		return true
+	case "http":
+		return isOTLPLoopbackHost(u.Hostname())
+	}
+	return false
+}
+
+// isOTLPAzureMonitorURL reports whether raw is an https Azure Monitor ingestion URL
+// for the given cloud, or a loopback collector URL.
+func isOTLPAzureMonitorURL(raw, cloud string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" || u.User != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	if isOTLPLoopbackHost(host) {
+		return isOTLPSecureTransportURL(raw)
+	}
+	domain, ok := otlpAzureMonitorDomains[cloud]
+	return ok && strings.EqualFold(u.Scheme, "https") && strings.HasSuffix(host, "."+domain)
+}
+
 // isOTLPAzureWorkloadIdentity reports whether workload identity targets Azure.
 func isOTLPAzureWorkloadIdentity(workloadIdentity *OTLPWorkloadIdentityConfig) bool {
 	return workloadIdentity != nil && strings.EqualFold(strings.TrimSpace(workloadIdentity.Provider), "azure")
@@ -281,6 +328,14 @@ func otlpAzureAudience(workloadIdentity *OTLPWorkloadIdentityConfig) string {
 func otlpAzureScope(workloadIdentity *OTLPWorkloadIdentityConfig) string {
 	if scope := strings.TrimSpace(workloadIdentity.Scope); scope != "" {
 		return scope
+	}
+	return otlpAzureMonitorScope(otlpAzureCloud(workloadIdentity))
+}
+
+// otlpAzureMonitorScope returns the Azure Monitor Entra scope for cloud.
+func otlpAzureMonitorScope(cloud string) string {
+	if domain, ok := otlpAzureMonitorDomains[cloud]; ok {
+		return "https://" + domain + "/.default"
 	}
 	return otlpAzureDefaultScope
 }

@@ -209,10 +209,12 @@ observability:
 | `azure-tenant-id` | required | Entra tenant ID (GUID) |
 | `azure-client-id` | required | Client ID (GUID) of the app registration or user-assigned managed identity that holds the federated credential |
 | `audience` | `api://AzureADTokenExchange` | GitHub OIDC audience; must match the federated credential |
-| `azure-scope` | `https://monitor.azure.com/.default` | Entra resource scope requested for the access token; must end with `/.default` |
+| `azure-scope` | Azure Monitor scope of `azure-cloud` | Entra resource scope requested for the access token. Only the Azure Monitor scope is accepted: `https://monitor.azure.com/.default` (public), `https://monitor.azure.us/.default` (`usgovernment`), or `https://monitor.azure.cn/.default` (`china`) |
 | `azure-cloud` | `public` | Entra authority: `public` (`login.microsoftonline.com`), `usgovernment` (`login.microsoftonline.us`), or `china` (`login.chinacloudapi.cn`) |
 
 Literal `azure-tenant-id` and `azure-client-id` values are validated as GUIDs at compile time; `${{ ... }}` expressions are validated at run time. The compiler adds the Entra authority host to the network allowlist.
+
+Because every configured endpoint receives the access token, each `url`, `metrics-endpoint` and `metrics-url` must be an `https://` Azure Monitor ingestion URL for the selected cloud (a host ending in `.monitor.azure.com`, `.monitor.azure.us` or `.monitor.azure.cn`), or a `localhost` collector. Literal values are checked at compile time; values that come from expressions are checked before the token exchange, which refuses to issue a token for any other host. For every OTLP backend, `metrics-endpoint` and `metrics-url` must use `https://`, except for `localhost` collectors.
 
 Azure setup:
 

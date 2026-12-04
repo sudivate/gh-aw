@@ -8253,6 +8253,15 @@ describe("parseOTLPEndpoints", () => {
     expect(parseOTLPEndpoints()).toEqual([{ url: "https://a.example.com", metrics_url: "https://metrics.example.com/v1/metrics" }, { url: "https://b.example.com" }]);
   });
 
+  it("drops a metrics_url that would send credentials over insecure transport", () => {
+    process.env.GH_AW_OTLP_ENDPOINTS = JSON.stringify([
+      { url: "https://a.example.com", metrics_url: "http://metrics.example.com/v1/metrics" },
+      { url: "https://b.example.com", metrics_url: "not a url" },
+      { url: "http://localhost:4318", metrics_url: "http://localhost:4318/v1/metrics" },
+    ]);
+    expect(parseOTLPEndpoints()).toEqual([{ url: "https://a.example.com" }, { url: "https://b.example.com" }, { url: "http://localhost:4318", metrics_url: "http://localhost:4318/v1/metrics" }]);
+  });
+
   it("filters out entries with empty url from GH_AW_OTLP_ENDPOINTS", () => {
     process.env.GH_AW_OTLP_ENDPOINTS = JSON.stringify([{ url: "" }, { url: "https://valid.example.com:4317" }]);
     const result = parseOTLPEndpoints();
