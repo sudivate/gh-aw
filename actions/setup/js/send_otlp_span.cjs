@@ -1279,6 +1279,7 @@ function formatOTLPExportFailureMessage(response, reason) {
  * @typedef {Object} OTLPEndpointEntry
  * @property {string} url      - OTLP base URL (e.g. https://traces.example.com:4317)
  * @property {string} [headers] - Per-endpoint headers in "key=value,key=value" format
+ * @property {string} [metrics_url] - Replaces url for the metrics signal (e.g. Azure Monitor's metrics ingestion host)
  */
 
 /**
@@ -1349,6 +1350,7 @@ function parseOTLPEndpoints() {
         .map(e => ({
           url: e.url,
           ...(typeof e.headers === "string" && e.headers ? { headers: e.headers } : {}),
+          ...(typeof e.metrics_url === "string" && e.metrics_url.trim() ? { metrics_url: e.metrics_url.trim() } : {}),
         }));
       return valid;
     }
@@ -1373,7 +1375,7 @@ function parseOTLPEndpoints() {
 async function sendOTLPToAllEndpoints(endpoints, payload, opts = {}) {
   const results = await Promise.allSettled(
     endpoints.map(ep =>
-      sendOTLPSpan(ep.url, payload, {
+      sendOTLPSpan(opts.signal === "metrics" && ep.metrics_url ? ep.metrics_url : ep.url, payload, {
         ...opts,
         // Pass per-endpoint headers so each collector receives only its own
         // credentials (not the merged set from a different endpoint).

@@ -25404,6 +25404,15 @@ observability:
       # allowlist.
       url: "example-value"
 
+      # Optional OTLP metrics URL for this endpoint, used instead of the endpoint URL
+      # for the metrics signal only. Use it when the backend ingests metrics on a
+      # different host or path, such as Azure Monitor
+      # (https://<dce>.<region>-1.metrics.ingest.monitor.azure.com/dataCollectionRules/<dcr-immutable-id>/streams/Custom-Metrics-<name>/otlp/v1/metrics).
+      # Uses the same headers and workload identity token. Static hostnames are added to
+      # the network firewall allowlist.
+      # (optional)
+      metrics-url: "example-value"
+
       # (optional)
       # Accepted formats:
 
@@ -25441,6 +25450,14 @@ observability:
     # secrets.OTLP_HEADERS }}. Injected as the OTEL_EXPORTER_OTLP_HEADERS environment
     # variable.
     headers: "example-value"
+
+    # Optional OTLP metrics URL for the backward-compat string endpoint form, used
+    # instead of endpoint for the metrics signal only. Object and array endpoint
+    # entries use their own metrics-url. Use it when the backend ingests metrics on a
+    # different host, such as Azure Monitor. Static hostnames are added to the network
+    # firewall allowlist.
+    # (optional)
+    metrics-endpoint: "example-value"
 
     # How to handle missing OTLP endpoint/header values at runtime (for example from
     # unset secrets). 'error' fails workflow startup (default), 'warn' logs a warning

@@ -8245,6 +8245,14 @@ describe("parseOTLPEndpoints", () => {
     expect(result).toEqual([{ url: "https://primary.example.com:4317", headers: "Authorization=Bearer tok1" }, { url: "https://secondary.example.com:4317" }]);
   });
 
+  it("keeps a non-empty metrics_url and drops a blank one", () => {
+    process.env.GH_AW_OTLP_ENDPOINTS = JSON.stringify([
+      { url: "https://a.example.com", metrics_url: "https://metrics.example.com/v1/metrics" },
+      { url: "https://b.example.com", metrics_url: "  " },
+    ]);
+    expect(parseOTLPEndpoints()).toEqual([{ url: "https://a.example.com", metrics_url: "https://metrics.example.com/v1/metrics" }, { url: "https://b.example.com" }]);
+  });
+
   it("filters out entries with empty url from GH_AW_OTLP_ENDPOINTS", () => {
     process.env.GH_AW_OTLP_ENDPOINTS = JSON.stringify([{ url: "" }, { url: "https://valid.example.com:4317" }]);
     const result = parseOTLPEndpoints();
@@ -8390,6 +8398,25 @@ describe("sendOTLPToAllEndpoints", () => {
     vi.stubGlobal("fetch", mockFetch);
 
     await expect(sendOTLPToAllEndpoints([{ url: "https://failed.example" }, { url: "https://healthy.example" }], { resourceSpans: [] }, { skipJSONL: true, maxRetries: 0 })).resolves.toEqual([false, true]);
+  });
+
+  it("routes metrics to an endpoint's metrics_url and keeps other signals on url", async () => {
+    vi.stubEnv("GH_AW_OTEL_METRICS", "true");
+    const mockFetch = vi.fn().mockResolvedValue({ ok: true, status: 200, statusText: "OK" });
+    vi.stubGlobal("fetch", mockFetch);
+    const endpoints = [
+      {
+        url: "https://logs.example.com/dcr-test/streams/Microsoft-OTLP-Traces/otlp/v1/traces",
+        metrics_url: "https://metrics.example.com/dcr-test/streams/Custom-Metrics-Otel/otlp/v1/metrics",
+        headers: "Authorization=Bearer t",
+      },
+    ];
+
+    await sendOTLPToAllEndpoints(endpoints, { resourceMetrics: [] }, { skipJSONL: true, signal: "metrics" });
+    await sendOTLPToAllEndpoints(endpoints, { resourceLogs: [] }, { skipJSONL: true, signal: "logs" });
+
+    expect(mockFetch.mock.calls.map(c => c[0])).toEqual(["https://metrics.example.com/dcr-test/streams/Custom-Metrics-Otel/otlp/v1/metrics", "https://logs.example.com/dcr-test/streams/Microsoft-OTLP-Logs/otlp/v1/logs"]);
+    expect(mockFetch.mock.calls[0][1].headers.Authorization).toBe("Bearer t");
   });
 
   it("routes Azure metrics to the metrics stream", async () => {

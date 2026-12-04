@@ -1808,6 +1808,36 @@ func TestInjectOTLPConfig_MultipleEndpoints(t *testing.T) {
 		)
 	})
 
+	t.Run("encodes metrics URLs and allowlists their hosts", func(t *testing.T) {
+		wd := &WorkflowData{
+			RawFrontmatter: map[string]any{
+				"observability": map[string]any{
+					"otlp": map[string]any{
+						"endpoint":         "https://logs.example.com/v1/traces",
+						"metrics-endpoint": "https://metrics.example.com/v1/metrics",
+					},
+				},
+			},
+		}
+		c.injectOTLPConfig(wd)
+
+		assert.Contains(t, wd.Env, `"metrics_url":"https://metrics.example.com/v1/metrics"`, "string-form metrics-endpoint should be encoded")
+		require.NotNil(t, wd.NetworkPermissions, "NetworkPermissions should be created")
+		assert.Contains(t, wd.NetworkPermissions.Allowed, "metrics.example.com", "metrics host should be allowlisted")
+
+		entries := collectAllOTLPEndpoints(map[string]any{
+			"observability": map[string]any{
+				"otlp": map[string]any{
+					"endpoint": []any{
+						map[string]any{"url": "https://a.example.com", "metrics-url": "https://ma.example.com"},
+						map[string]any{"url": "https://b.example.com"},
+					},
+				},
+			},
+		})
+		assert.Equal(t, []otlpEndpointEntry{{URL: "https://a.example.com", MetricsURL: "https://ma.example.com"}, {URL: "https://b.example.com"}}, entries, "array entries should carry their own metrics-url")
+	})
+
 	t.Run("adds all static endpoint domains to firewall allowlist", func(t *testing.T) {
 		wd := &WorkflowData{
 			RawFrontmatter: map[string]any{

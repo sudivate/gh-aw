@@ -507,10 +507,12 @@ func generateOTLPAttributesMaskStep() string {
 
 // otlpEndpointEntry is the wire format used when encoding the GH_AW_OTLP_ENDPOINTS
 // environment variable as a JSON array.  Each entry carries the endpoint URL and
-// its optional normalized (comma-separated key=value) headers string.
+// its optional normalized (comma-separated key=value) headers string, plus an
+// optional URL that replaces the endpoint URL for the metrics signal only.
 type otlpEndpointEntry struct {
-	URL     string `json:"url"`
-	Headers string `json:"headers,omitempty"`
+	URL        string `json:"url"`
+	Headers    string `json:"headers,omitempty"`
+	MetricsURL string `json:"metrics_url,omitempty"`
 }
 
 // collectOTLPCustomAttributes reads the `observability.otlp.attributes` map from
@@ -667,7 +669,8 @@ func collectAllOTLPEndpoints(frontmatter map[string]any) []otlpEndpointEntry {
 		// Backward-compat string form: endpoint: "https://..."
 		if ep != "" {
 			headers := normalizeOTLPHeadersForEndpoint(topHeadersRaw, ep)
-			entries = append(entries, otlpEndpointEntry{URL: ep, Headers: headers})
+			metricsURL, _ := otlpMap["metrics-endpoint"].(string)
+			entries = append(entries, otlpEndpointEntry{URL: ep, Headers: headers, MetricsURL: metricsURL})
 		}
 	case map[string]any:
 		// Object form: endpoint: {url: "...", headers: {...}}
@@ -676,7 +679,8 @@ func collectAllOTLPEndpoints(frontmatter map[string]any) []otlpEndpointEntry {
 			if h, hasH := ep["headers"]; hasH {
 				headers = normalizeOTLPHeadersForEndpoint(h, url)
 			}
-			entries = append(entries, otlpEndpointEntry{URL: url, Headers: headers})
+			metricsURL, _ := ep["metrics-url"].(string)
+			entries = append(entries, otlpEndpointEntry{URL: url, Headers: headers, MetricsURL: metricsURL})
 		}
 	case []any:
 		// Array form: endpoint: [{url: ..., headers: {...}}, ...]
@@ -693,7 +697,8 @@ func collectAllOTLPEndpoints(frontmatter map[string]any) []otlpEndpointEntry {
 			if h, hasH := itemMap["headers"]; hasH {
 				headers = normalizeOTLPHeadersForEndpoint(h, url)
 			}
-			entries = append(entries, otlpEndpointEntry{URL: url, Headers: headers})
+			metricsURL, _ := itemMap["metrics-url"].(string)
+			entries = append(entries, otlpEndpointEntry{URL: url, Headers: headers, MetricsURL: metricsURL})
 		}
 	}
 
@@ -744,6 +749,9 @@ func extractRawOTLPEndpointMaps(obs map[string]any) []map[string]any {
 			entry := map[string]any{"url": ep}
 			if headersRaw != nil {
 				entry["headers"] = headersRaw
+			}
+			if metricsURL, _ := otlpMap["metrics-endpoint"].(string); metricsURL != "" {
+				entry["metrics-url"] = metricsURL
 			}
 			result = append(result, entry)
 		}
@@ -854,12 +862,13 @@ func resolveOTLPEndpointEntries(workflowData *WorkflowData) (entries []otlpEndpo
 	// Fall back to ParsedFrontmatter when raw map extraction found nothing.
 	if len(entries) == 0 {
 		if ep := getOTLPEndpointEnvValue(workflowData.ParsedFrontmatter); ep != "" {
-			var h string
+			var h, metricsURL string
 			if workflowData.ParsedFrontmatter.Observability != nil &&
 				workflowData.ParsedFrontmatter.Observability.OTLP != nil {
 				h = normalizeOTLPHeadersForEndpoint(workflowData.ParsedFrontmatter.Observability.OTLP.Headers, ep)
+				metricsURL = workflowData.ParsedFrontmatter.Observability.OTLP.MetricsEndpoint
 			}
-			entries = []otlpEndpointEntry{{URL: ep, Headers: h}}
+			entries = []otlpEndpointEntry{{URL: ep, Headers: h, MetricsURL: metricsURL}}
 		}
 	}
 
@@ -900,6 +909,10 @@ func allowOTLPEndpointDomains(workflowData *WorkflowData, entries []otlpEndpoint
 		if domain := extractOTLPEndpointDomain(e.URL); domain != "" {
 			allow(domain)
 			otlpLog.Printf("Added OTLP domain to network allowlist: %s", domain)
+		}
+		if domain := extractOTLPEndpointDomain(e.MetricsURL); domain != "" {
+			allow(domain)
+			otlpLog.Printf("Added OTLP metrics domain to network allowlist: %s", domain)
 		}
 	}
 }

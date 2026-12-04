@@ -14040,6 +14040,11 @@
                       "type": "string",
                       "description": "OTLP collector endpoint URL (e.g. 'https://traces.example.com:4317'). Supports GitHub Actions expressions such as ${{ secrets.OTLP_ENDPOINT }}. When a static URL is provided, its hostname is automatically added to the network firewall allowlist."
                     },
+                    "metrics-url": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "Optional OTLP metrics URL for this endpoint, used instead of the endpoint URL for the metrics signal only. Use it when the backend ingests metrics on a different host or path, such as Azure Monitor (https://<dce>.<region>-1.metrics.ingest.monitor.azure.com/dataCollectionRules/<dcr-immutable-id>/streams/Custom-Metrics-<name>/otlp/v1/metrics). Uses the same headers and workload identity token. Static hostnames are added to the network firewall allowlist."
+                    },
                     "headers": {
                       "oneOf": [
                         {
@@ -14069,6 +14074,11 @@
                       "url": {
                         "type": "string",
                         "description": "OTLP collector endpoint URL (e.g. 'https://traces.example.com:4317'). Supports GitHub Actions expressions such as ${{ secrets.OTLP_ENDPOINT }}. When a static URL is provided, its hostname is automatically added to the network firewall allowlist."
+                      },
+                      "metrics-url": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Optional OTLP metrics URL for this endpoint, used instead of the endpoint URL for the metrics signal only. Use it when the backend ingests metrics on a different host or path, such as Azure Monitor (https://<dce>.<region>-1.metrics.ingest.monitor.azure.com/dataCollectionRules/<dcr-immutable-id>/streams/Custom-Metrics-<name>/otlp/v1/metrics). Uses the same headers and workload identity token. Static hostnames are added to the network firewall allowlist."
                       },
                       "headers": {
                         "oneOf": [
@@ -14106,6 +14116,11 @@
                   "description": "Deprecated: use the map form instead. Comma-separated list of key=value HTTP headers to include with every OTLP export request (e.g. 'Authorization=Bearer <token>'). Supports GitHub Actions expressions such as ${{ secrets.OTLP_HEADERS }}. Injected as the OTEL_EXPORTER_OTLP_HEADERS environment variable."
                 }
               ]
+            },
+            "metrics-endpoint": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Optional OTLP metrics URL for the backward-compat string endpoint form, used instead of endpoint for the metrics signal only. Object and array endpoint entries use their own metrics-url. Use it when the backend ingests metrics on a different host, such as Azure Monitor. Static hostnames are added to the network firewall allowlist."
             },
             "if-missing": {
               "type": "string",

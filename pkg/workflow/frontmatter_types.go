@@ -293,6 +293,11 @@ type OTLPConfig struct {
 	// network firewall allowlist.
 	Endpoint any `json:"endpoint,omitempty"`
 
+	// MetricsEndpoint overrides the string-form endpoint URL for the metrics
+	// signal only, for backends that ingest metrics on a separate host such as
+	// Azure Monitor. Object and array endpoint entries use metrics-url instead.
+	MetricsEndpoint string `json:"metrics-endpoint,omitempty"`
+
 	// Headers holds HTTP headers for the backward-compat string endpoint form.
 	// Only used when Endpoint is a plain string; object/array endpoint entries
 	// carry their own per-endpoint headers.
