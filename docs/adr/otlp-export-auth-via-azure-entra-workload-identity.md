@@ -85,7 +85,7 @@ The compiler already grants `id-token: write` to jobs that use any workload iden
 
 #### Token lifetime and refresh
 
-Entra access tokens for this flow typically last 60–90 minutes. The current Google provider acquires its token once per job and does not refresh it. Azure matches that behavior in this iteration, and each job mints its own token. A job that outlives its token gets 401 responses on later exports. Those failures are reported by the exporter diagnostics and do not fail the workflow.
+Entra access tokens for app registrations typically last 60–90 minutes. Tokens for user-assigned managed identities last much longer: about 24 hours in live testing. The current Google provider acquires its token once per job and does not refresh it. Azure matches that behavior in this iteration, and each job mints its own token. A job that outlives its token gets 401 responses on later exports. Those failures are reported by the exporter diagnostics and do not fail the workflow.
 
 Proposed follow-up, applicable to both providers:
 
@@ -97,7 +97,14 @@ This follow-up needs the exporter to run in-process with access to those runner 
 
 #### Per-signal endpoints
 
-The exporter rewrites `/streams/Microsoft-OTLP-(Traces|Logs|Metrics)/otlp` per signal on the configured host. This sends traces and logs to their streams on the logs DCE. Azure Monitor can ingest OTLP metrics through a separate metrics ingestion endpoint. When it does, metrics sent to the logs DCE are rejected, and users should set `GH_AW_OTEL_METRICS=false` or use a collector for metrics. A future iteration may add a per-signal endpoint override, such as `endpoint.metrics-url`.
+The exporter rewrites `/streams/Microsoft-OTLP-(Traces|Logs|Metrics)/otlp` per signal on the configured host. This sends traces and logs to their streams on the logs DCE. Azure Monitor ingests OTLP metrics on a separate host (`<dce>.<region>-1.metrics.ingest.monitor.azure.com`), through a `Custom-Metrics-*` stream that routes to an Azure Monitor Workspace. Metrics sent to the logs host are rejected.
+
+The schema therefore adds a per-endpoint metrics URL:
+
+- `observability.otlp.metrics-endpoint` for the string `endpoint` form.
+- `metrics-url` on object and array endpoint entries.
+
+The compiler encodes it as `metrics_url` in `GH_AW_OTLP_ENDPOINTS` and adds its host to the network allowlist. The exporter sends the metrics signal to `metrics_url` when it is set, with the same headers and workload-identity token, and leaves the URL unchanged (no stream rewrite). Traces and logs still use `url`. The setting is backend-neutral and applies to any split-host OTLP backend. It covers gh-aw's own metrics, not metrics emitted directly by the engine or the MCP gateway.
 
 ### Alternatives Considered
 
@@ -107,7 +114,7 @@ This works today without code changes, but the token expires within about 90 min
 
 #### Alternative 2: Collector with Azure credentials (for example, the OpenTelemetry Collector with the Azure Monitor exporter)
 
-This is robust and handles token refresh and metrics routing, but it requires users to deploy and operate infrastructure. It remains the recommended option for long-running jobs and for metrics until the follow-ups land.
+This is robust and handles token refresh and metrics routing, but it requires users to deploy and operate infrastructure. It remains the recommended option for jobs that outlive their token and for engine or gateway metrics.
 
 #### Alternative 3: A separate `observability.otlp.azure` block
 
@@ -127,7 +134,7 @@ This is simpler to inline, but it creates two copies of security-sensitive valid
 #### Negative
 - Each span-emitting job makes one extra Entra round trip.
 - There is no token refresh: jobs longer than the token lifetime lose telemetry after expiry. The same limitation applies to Google.
-- Metrics may need a separate host that a single endpoint cannot express.
+- Split-host metrics require a second URL (`metrics-endpoint` or `metrics-url`) and an Azure Monitor Workspace destination on the DCR.
 - The allowlist gains one Entra authority host.
 
 #### Neutral
@@ -145,11 +152,16 @@ This is simpler to inline, but it creates two copies of security-sensitive valid
   - `TestValidateOTLPWorkloadIdentity`, for Azure valid and error cases;
   - `TestAllowOTLPEndpointDomainsAzureWorkloadIdentity`;
   - `TestGenerateSetupStepExchangesAzureOTLPWorkloadIdentityToken`;
-  - `TestExchangeOTLPAzureWorkloadIdentityScriptsInSync` and `TestGetExchangeOTLPAzureWorkloadIdentityScript`.
+  - `TestExchangeOTLPAzureWorkloadIdentityScriptsInSync` and `TestGetExchangeOTLPAzureWorkloadIdentityScript`;
+  - `TestInjectOTLPConfig_MultipleEndpoints`, which checks that metrics URLs are encoded and their hosts allowlisted.
 - JavaScript:
   - `exchange_otlp_azure_workload_identity.test.cjs`, which covers the request shape, sovereign cloud, masking order, `expires-at`, fail-closed validation, HTTP errors, non-chained fetch errors, and malformed responses;
+  - `send_otlp_span.test.cjs`, which covers `metrics_url` parsing and routing metrics to it with the Authorization header preserved;
   - the existing `connector_azure_oidc.test.cjs` and `setup_sh_file_lists.test.cjs` for the refactor.
-- Manual validation, performed against a test DCE and DCR with `http/protobuf` and metrics disabled: spans from every job (setup and conclusion) and from the MCP gateway arrived in the `OTelSpans` table. The first attempt failed with HTTP 401 because the federated credential used the classic `repo:<owner>/<repo>:...` subject, while the repository emitted immutable OIDC subjects (`repo:<owner>@<owner-id>/<repo>@<repo-id>:...`). Matching the subject fixed it. Logs ingestion and the 403 path (no role assignment) were not exercised.
+- Manual validation, performed against a test DCE and DCR with `http/protobuf`:
+  - Traces: spans from every job (setup and conclusion) and from the MCP gateway arrived in the `OTelSpans` table. The first attempt failed with HTTP 401 because the federated credential used the classic `repo:<owner>/<repo>:...` subject, while the repository emitted immutable OIDC subjects (`repo:<owner>@<owner-id>/<repo>@<repo-id>:...`). Matching the subject fixed it.
+  - Metrics: with `metrics-endpoint` pointing at the metrics ingestion host and a `Custom-Metrics-Otel` stream routed to an Azure Monitor Workspace, the built-in `gh_aw.*` and `gen_ai.*` metrics from every job could be queried with PromQL.
+  - Not exercised: logs ingestion and the 403 path (no role assignment).
 
 ---
 
