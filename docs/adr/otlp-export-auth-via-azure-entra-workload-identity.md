@@ -25,24 +25,25 @@ observability:
     endpoint: https://<logs-dce-domain>/datacollectionRules/<dcr-immutable-id>/streams/Microsoft-OTLP-Traces/otlp/v1/traces
     workload-identity:
       provider: azure                       # google | azure
-      tenant-id: ${{ vars.AZURE_TENANT_ID }} # required for azure (GUID)
-      client-id: ${{ vars.AZURE_CLIENT_ID }} # required for azure (GUID)
+      azure-tenant-id: ${{ vars.AZURE_TENANT_ID }} # required for azure (GUID)
+      azure-client-id: ${{ vars.AZURE_CLIENT_ID }} # required for azure (GUID)
       audience: api://AzureADTokenExchange   # optional; default shown
-      scope: https://monitor.azure.com/.default # optional; default shown
-      cloud: public                          # optional: public | usgovernment | china
+      azure-scope: https://monitor.azure.com/.default # optional; default shown
+      azure-cloud: public                          # optional: public | usgovernment | china
 ```
 
-- `provider` is the only property that is always required. Schema `if`/`then` rules require `audience` for `google`, and `tenant-id` plus `client-id` for `azure`.
+- `provider` is the only property that is always required. Schema `if`/`then` rules require `audience` for `google`, and `azure-tenant-id` plus `azure-client-id` for `azure`.
 - `audience` is optional for Azure. It defaults to `api://AzureADTokenExchange`, the Entra default for federated credentials.
 
 #### Compile-time validation (`validateOTLPWorkloadIdentity`)
 
 - Dispatches on `provider`. An unknown provider produces the error `provider must be google or azure`.
-- Google requires `audience`. It rejects the Azure-only fields `tenant-id` and `cloud`.
-- Azure requires `tenant-id` and `client-id`, and rejects `service-account`.
+- Azure fields use the `azure-` prefix so they match upstream HTTP MCP `auth` (`provider: azure` with `azure-tenant-id`, `azure-client-id`, `azure-scope` and `azure-cloud`). A workflow then configures Entra federation the same way for MCP servers and for OTLP export.
+- Google requires `audience`. It rejects the Azure-only fields `azure-tenant-id`, `azure-client-id`, `azure-scope` and `azure-cloud`.
+- Azure requires `azure-tenant-id` and `azure-client-id`, and rejects `service-account`.
   - Literal values must be GUIDs. `${{ ... }}` expressions are accepted at compile time and validated at run time.
-  - `scope` must be a `https://` or `api://` resource URI, or a GUID, ending in `/.default`.
-  - `cloud` must be one of the known authorities.
+  - `azure-scope` must be a `https://` or `api://` resource URI, or a GUID, ending in `/.default`.
+  - `azure-cloud` must be one of the known authorities.
 - The existing mutual exclusion with `observability.otlp.github-app` is unchanged.
 - The network allowlist gains only the Entra authority host for the configured cloud: `login.microsoftonline.com`, `login.microsoftonline.us` or `login.chinacloudapi.cn`.
 
@@ -121,7 +122,7 @@ This is simpler to inline, but it creates two copies of security-sensitive valid
 #### Positive
 - Keyless, collector-free export to Azure Monitor native OTLP, with short-lived job-scoped tokens.
 - A single, tested implementation of the Entra federated exchange shared by inference connectors and OTLP export.
-- Sovereign clouds are supported through `cloud`.
+- Sovereign clouds are supported through `azure-cloud`.
 
 #### Negative
 - Each span-emitting job makes one extra Entra round trip.

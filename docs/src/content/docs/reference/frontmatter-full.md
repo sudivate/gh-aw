@@ -25522,23 +25522,23 @@ observability:
       # azure only: Microsoft Entra tenant ID (GUID) or a GitHub Actions expression such
       # as ${{ vars.AZURE_TENANT_ID }}.
       # (optional)
-      tenant-id: "example-value"
+      azure-tenant-id: "example-value"
 
       # azure only: client ID (GUID) of the app registration or user-assigned managed
       # identity holding the GitHub federated credential, or a GitHub Actions expression
       # such as ${{ vars.AZURE_CLIENT_ID }}. The identity needs the Monitoring Metrics
       # Publisher role on the data collection rule.
       # (optional)
-      client-id: "example-value"
+      azure-client-id: "example-value"
 
       # azure only: Entra resource scope for the access token (default
       # https://monitor.azure.com/.default).
       # (optional)
-      scope: "example-value"
+      azure-scope: "example-value"
 
       # azure only: Azure cloud whose Entra authority issues the token (default public).
       # (optional)
-      cloud: "public"
+      azure-cloud: "public"
 
   # Format 2: Disable compiler-managed OTLP configuration, including defaults and
   # imported settings, when set in the main workflow.

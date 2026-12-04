@@ -274,10 +274,10 @@ type OTLPWorkloadIdentityConfig struct {
 	Provider       string `json:"provider,omitempty"`
 	Audience       string `json:"audience,omitempty"`
 	ServiceAccount string `json:"service-account,omitempty"`
-	TenantID       string `json:"tenant-id,omitempty"`
-	ClientID       string `json:"client-id,omitempty"`
-	Scope          string `json:"scope,omitempty"`
-	Cloud          string `json:"cloud,omitempty"`
+	TenantID       string `json:"azure-tenant-id,omitempty"`
+	ClientID       string `json:"azure-client-id,omitempty"`
+	Scope          string `json:"azure-scope,omitempty"`
+	Cloud          string `json:"azure-cloud,omitempty"`
 }
 
 // OTLPConfig holds configuration for OTLP (OpenTelemetry Protocol) trace export.

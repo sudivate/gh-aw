@@ -199,19 +199,19 @@ observability:
     endpoint: https://<logs-dce-domain>/datacollectionRules/<dcr-immutable-id>/streams/Microsoft-OTLP-Traces/otlp/v1/traces
     workload-identity:
       provider: azure
-      tenant-id: ${{ vars.AZURE_TENANT_ID }}
-      client-id: ${{ vars.AZURE_CLIENT_ID }}
+      azure-tenant-id: ${{ vars.AZURE_TENANT_ID }}
+      azure-client-id: ${{ vars.AZURE_CLIENT_ID }}
 ```
 
 | Field | Default | Description |
 | --- | --- | --- |
-| `tenant-id` | required | Entra tenant ID (GUID) |
-| `client-id` | required | Client ID (GUID) of the app registration or user-assigned managed identity that holds the federated credential |
+| `azure-tenant-id` | required | Entra tenant ID (GUID) |
+| `azure-client-id` | required | Client ID (GUID) of the app registration or user-assigned managed identity that holds the federated credential |
 | `audience` | `api://AzureADTokenExchange` | GitHub OIDC audience; must match the federated credential |
-| `scope` | `https://monitor.azure.com/.default` | Entra resource scope requested for the access token; must end with `/.default` |
-| `cloud` | `public` | Entra authority: `public` (`login.microsoftonline.com`), `usgovernment` (`login.microsoftonline.us`), or `china` (`login.chinacloudapi.cn`) |
+| `azure-scope` | `https://monitor.azure.com/.default` | Entra resource scope requested for the access token; must end with `/.default` |
+| `azure-cloud` | `public` | Entra authority: `public` (`login.microsoftonline.com`), `usgovernment` (`login.microsoftonline.us`), or `china` (`login.chinacloudapi.cn`) |
 
-Literal `tenant-id` and `client-id` values are validated as GUIDs at compile time; `${{ ... }}` expressions are validated at run time. The compiler adds the Entra authority host to the network allowlist.
+Literal `azure-tenant-id` and `azure-client-id` values are validated as GUIDs at compile time; `${{ ... }}` expressions are validated at run time. The compiler adds the Entra authority host to the network allowlist.
 
 Azure setup:
 

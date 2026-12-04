@@ -1145,7 +1145,7 @@ func validateAzureWIFEngineAuth(workflowData *WorkflowData) error {
 
 const otlpGoogleWorkloadIdentityExample = "\n\nobservability:\n  otlp:\n    workload-identity:\n      provider: google\n      audience: my-audience"
 
-const otlpAzureWorkloadIdentityExample = "\n\nobservability:\n  otlp:\n    workload-identity:\n      provider: azure\n      tenant-id: ${{ vars.AZURE_TENANT_ID }}\n      client-id: ${{ vars.AZURE_CLIENT_ID }}"
+const otlpAzureWorkloadIdentityExample = "\n\nobservability:\n  otlp:\n    workload-identity:\n      provider: azure\n      azure-tenant-id: ${{ vars.AZURE_TENANT_ID }}\n      azure-client-id: ${{ vars.AZURE_CLIENT_ID }}"
 
 var (
 	otlpAzureGUIDPattern  = regexp.MustCompile(`^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$`)
@@ -1183,7 +1183,7 @@ func validateOTLPGoogleWorkloadIdentity(workloadIdentity *OTLPWorkloadIdentityCo
 		return errors.New("observability.otlp.workload-identity.audience is required. Example:" + otlpGoogleWorkloadIdentityExample)
 	}
 	var azureOnly []string
-	for name, value := range map[string]string{"tenant-id": workloadIdentity.TenantID, "client-id": workloadIdentity.ClientID, "scope": workloadIdentity.Scope, "cloud": workloadIdentity.Cloud} {
+	for name, value := range map[string]string{"azure-tenant-id": workloadIdentity.TenantID, "azure-client-id": workloadIdentity.ClientID, "azure-scope": workloadIdentity.Scope, "azure-cloud": workloadIdentity.Cloud} {
 		if strings.TrimSpace(value) != "" {
 			azureOnly = append(azureOnly, name)
 		}
@@ -1198,28 +1198,28 @@ func validateOTLPGoogleWorkloadIdentity(workloadIdentity *OTLPWorkloadIdentityCo
 func validateOTLPAzureWorkloadIdentity(workloadIdentity *OTLPWorkloadIdentityConfig) error {
 	var missing []string
 	if strings.TrimSpace(workloadIdentity.TenantID) == "" {
-		missing = append(missing, "tenant-id")
+		missing = append(missing, "azure-tenant-id")
 	}
 	if strings.TrimSpace(workloadIdentity.ClientID) == "" {
-		missing = append(missing, "client-id")
+		missing = append(missing, "azure-client-id")
 	}
 	if len(missing) > 0 {
 		return fmt.Errorf("observability.otlp.workload-identity with provider: azure requires %s. Example:%s", strings.Join(missing, ", "), otlpAzureWorkloadIdentityExample)
 	}
 	if strings.TrimSpace(workloadIdentity.ServiceAccount) != "" {
-		return errors.New("observability.otlp.workload-identity.service-account is only supported with provider: google; Azure uses client-id for the federated identity")
+		return errors.New("observability.otlp.workload-identity.service-account is only supported with provider: google; Azure uses azure-client-id for the federated identity")
 	}
-	for _, field := range []struct{ name, value string }{{"tenant-id", workloadIdentity.TenantID}, {"client-id", workloadIdentity.ClientID}} {
+	for _, field := range []struct{ name, value string }{{"azure-tenant-id", workloadIdentity.TenantID}, {"azure-client-id", workloadIdentity.ClientID}} {
 		name, trimmed := field.name, strings.TrimSpace(field.value)
 		if !containsExpression(trimmed) && !otlpAzureGUIDPattern.MatchString(trimmed) {
 			return fmt.Errorf("observability.otlp.workload-identity.%s must be a GUID or a GitHub Actions expression such as ${{ vars.AZURE_%s }}", name, strings.ToUpper(strings.ReplaceAll(name, "-", "_")))
 		}
 	}
 	if scope := strings.TrimSpace(workloadIdentity.Scope); scope != "" && !containsExpression(scope) && !otlpAzureScopePattern.MatchString(scope) {
-		return fmt.Errorf("observability.otlp.workload-identity.scope must be a resource scope ending in /.default (default %s)", otlpAzureDefaultScope)
+		return fmt.Errorf("observability.otlp.workload-identity.azure-scope must be a resource scope ending in /.default (default %s)", otlpAzureDefaultScope)
 	}
 	if _, ok := otlpAzureAuthorityHosts[otlpAzureCloud(workloadIdentity)]; !ok {
-		return errors.New("observability.otlp.workload-identity.cloud must be public, usgovernment, or china")
+		return errors.New("observability.otlp.workload-identity.azure-cloud must be public, usgovernment, or china")
 	}
 	return nil
 }

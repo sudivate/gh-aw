@@ -474,9 +474,9 @@ func TestGenerateSetupStepExchangesAzureOTLPWorkloadIdentityToken(t *testing.T) 
 			"observability": map[string]any{
 				"otlp": map[string]any{
 					"workload-identity": map[string]any{
-						"provider":  "azure",
-						"tenant-id": "${{ vars.AZURE_TENANT_ID }}",
-						"client-id": "${{ vars.AZURE_CLIENT_ID }}",
+						"provider":        "azure",
+						"azure-tenant-id": "${{ vars.AZURE_TENANT_ID }}",
+						"azure-client-id": "${{ vars.AZURE_CLIENT_ID }}",
 					},
 				},
 			},

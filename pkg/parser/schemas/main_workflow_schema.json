@@ -14172,19 +14172,19 @@
                   "type": "string",
                   "description": "google only: optional Google service account email to impersonate after STS token exchange."
                 },
-                "tenant-id": {
+                "azure-tenant-id": {
                   "type": "string",
                   "description": "azure only: Microsoft Entra tenant ID (GUID) or a GitHub Actions expression such as ${{ vars.AZURE_TENANT_ID }}."
                 },
-                "client-id": {
+                "azure-client-id": {
                   "type": "string",
                   "description": "azure only: client ID (GUID) of the app registration or user-assigned managed identity holding the GitHub federated credential, or a GitHub Actions expression such as ${{ vars.AZURE_CLIENT_ID }}. The identity needs the Monitoring Metrics Publisher role on the data collection rule."
                 },
-                "scope": {
+                "azure-scope": {
                   "type": "string",
                   "description": "azure only: Entra resource scope for the access token (default https://monitor.azure.com/.default)."
                 },
-                "cloud": {
+                "azure-cloud": {
                   "type": "string",
                   "enum": ["public", "usgovernment", "china"],
                   "description": "azure only: Azure cloud whose Entra authority issues the token (default public)."
@@ -14197,7 +14197,7 @@
                 },
                 {
                   "if": { "properties": { "provider": { "const": "azure" } } },
-                  "then": { "required": ["tenant-id", "client-id"] }
+                  "then": { "required": ["azure-tenant-id", "azure-client-id"] }
                 }
               ],
               "additionalProperties": false

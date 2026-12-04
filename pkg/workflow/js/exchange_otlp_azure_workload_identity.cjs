@@ -52,7 +52,7 @@ async function main() {
     assertion: oidcToken,
   });
   if (!request) {
-    throw new Error("Invalid Azure workload identity configuration. Verify observability.otlp.workload-identity.tenant-id and client-id are GUIDs, scope ends with /.default, and cloud is public, usgovernment, or china");
+    throw new Error("Invalid Azure workload identity configuration. Verify observability.otlp.workload-identity.azure-tenant-id and azure-client-id are GUIDs, azure-scope ends with /.default, and azure-cloud is public, usgovernment, or china");
   }
 
   const started = Date.now();
@@ -71,7 +71,7 @@ async function main() {
   }
   if (!response.ok) {
     throw new Error(
-      `Azure workload identity token exchange failed with HTTP ${response.status} ${response.statusText}. Verify the federated credential on observability.otlp.workload-identity.client-id trusts this repository's OIDC subject and audience`
+      `Azure workload identity token exchange failed with HTTP ${response.status} ${response.statusText}. Verify the federated credential on observability.otlp.workload-identity.azure-client-id trusts this repository's OIDC subject and audience`
     );
   }
 
