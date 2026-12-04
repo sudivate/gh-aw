@@ -161,7 +161,9 @@ This is simpler to inline, but it creates two copies of security-sensitive valid
 - Manual validation, performed against a test DCE and DCR with `http/protobuf`:
   - Traces: spans from every job (setup and conclusion) and from the MCP gateway arrived in the `OTelSpans` table. The first attempt failed with HTTP 401 because the federated credential used the classic `repo:<owner>/<repo>:...` subject, while the repository emitted immutable OIDC subjects (`repo:<owner>@<owner-id>/<repo>@<repo-id>:...`). Matching the subject fixed it.
   - Metrics: with `metrics-endpoint` pointing at the metrics ingestion host and a `Custom-Metrics-Otel` stream routed to an Azure Monitor Workspace, the built-in `gh_aw.*` and `gen_ai.*` metrics from every job could be queried with PromQL.
-  - Not exercised: logs ingestion and the 403 path (no role assignment).
+  - Logs: with `GH_AW_OTLP_LOGS_ENABLED=true`, the conclusion job's compact session events arrived in the `OTelLogs` table through the `Microsoft-OTLP-Logs` stream (rewritten from the traces URL). They carry the run's trace ID.
+  - 403: after the identity's Monitoring Metrics Publisher role was removed, the token exchange still succeeded, and every export returned HTTP 403. The exporter logged `OTLP export authorization failed: HTTP 403 Forbidden ... will not be retried` and did not retry, nothing was ingested, every job still succeeded, and the logs contained no JWTs.
+  - Not exercised: token expiry mid-job. Managed-identity tokens outlast the 6-hour job limit on GitHub-hosted runners.
 
 ---
 
