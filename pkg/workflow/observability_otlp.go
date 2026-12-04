@@ -226,11 +226,63 @@ func getOTLPWorkloadIdentity(config *FrontmatterConfig, frontmatter map[string]a
 	provider, _ := workloadIdentity["provider"].(string)
 	audience, _ := workloadIdentity["audience"].(string)
 	serviceAccount, _ := workloadIdentity["service-account"].(string)
+	tenantID, _ := workloadIdentity["tenant-id"].(string)
+	clientID, _ := workloadIdentity["client-id"].(string)
+	scope, _ := workloadIdentity["scope"].(string)
+	cloud, _ := workloadIdentity["cloud"].(string)
 	return &OTLPWorkloadIdentityConfig{
 		Provider:       provider,
 		Audience:       audience,
 		ServiceAccount: serviceAccount,
+		TenantID:       tenantID,
+		ClientID:       clientID,
+		Scope:          scope,
+		Cloud:          cloud,
 	}
+}
+
+const (
+	// otlpAzureDefaultAudience is the GitHub OIDC audience Entra federated credentials expect by default.
+	otlpAzureDefaultAudience = "api://AzureADTokenExchange"
+	// otlpAzureDefaultScope is the Entra resource scope accepted by Azure Monitor ingestion.
+	otlpAzureDefaultScope = "https://monitor.azure.com/.default"
+)
+
+// otlpAzureAuthorityHosts maps Azure clouds to their Entra authority hosts.
+var otlpAzureAuthorityHosts = map[string]string{
+	"public":       "login.microsoftonline.com",
+	"usgovernment": "login.microsoftonline.us",
+	"china":        "login.chinacloudapi.cn",
+}
+
+// isOTLPAzureWorkloadIdentity reports whether workload identity targets Azure.
+func isOTLPAzureWorkloadIdentity(workloadIdentity *OTLPWorkloadIdentityConfig) bool {
+	return workloadIdentity != nil && strings.EqualFold(strings.TrimSpace(workloadIdentity.Provider), "azure")
+}
+
+// otlpAzureCloud returns the normalized Azure cloud name, defaulting to public.
+func otlpAzureCloud(workloadIdentity *OTLPWorkloadIdentityConfig) string {
+	cloud := strings.ToLower(strings.TrimSpace(workloadIdentity.Cloud))
+	if cloud == "" {
+		return "public"
+	}
+	return cloud
+}
+
+// otlpAzureAudience returns the GitHub OIDC audience for the Entra federated credential.
+func otlpAzureAudience(workloadIdentity *OTLPWorkloadIdentityConfig) string {
+	if audience := strings.TrimSpace(workloadIdentity.Audience); audience != "" {
+		return audience
+	}
+	return otlpAzureDefaultAudience
+}
+
+// otlpAzureScope returns the Entra resource scope for the OTLP token.
+func otlpAzureScope(workloadIdentity *OTLPWorkloadIdentityConfig) string {
+	if scope := strings.TrimSpace(workloadIdentity.Scope); scope != "" {
+		return scope
+	}
+	return otlpAzureDefaultScope
 }
 
 // googleWIFAudiences derives the canonical GitHub OIDC and Google STS audiences from a
@@ -838,6 +890,11 @@ func allowOTLPEndpointDomains(workflowData *WorkflowData, entries []otlpEndpoint
 		strings.EqualFold(strings.TrimSpace(workloadIdentity.Provider), "google") {
 		allow("sts.googleapis.com", "iamcredentials.googleapis.com")
 		otlpLog.Print("Added Google workload identity hosts to network allowlist")
+	} else if isOTLPAzureWorkloadIdentity(workloadIdentity) {
+		if host, ok := otlpAzureAuthorityHosts[otlpAzureCloud(workloadIdentity)]; ok {
+			allow(host)
+			otlpLog.Printf("Added Azure workload identity authority host to network allowlist: %s", host)
+		}
 	}
 	for _, e := range entries {
 		if domain := extractOTLPEndpointDomain(e.URL); domain != "" {

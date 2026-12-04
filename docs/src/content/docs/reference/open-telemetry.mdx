@@ -187,6 +187,43 @@ observability:
       service-account: ${{ vars.GCP_SA_EMAIL }}
 ```
 
+### Azure workload identity (Microsoft Entra ID)
+
+To export directly to [Azure Monitor native OTLP ingestion](#protobuf-encoding-and-azure-monitor) without a stored secret or collector, configure Microsoft Entra workload identity federation. In every span-emitting job, gh-aw mints a GitHub OIDC token and grants that job `id-token: write`. It then exchanges the token at the Entra token endpoint using the client-credentials grant, sending the GitHub JWT as the client assertion. The resulting access token is masked and sent as `Authorization: Bearer <token>` to the configured endpoints.
+
+```yaml wrap
+env:
+  OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
+observability:
+  otlp:
+    endpoint: https://<logs-dce-domain>/datacollectionRules/<dcr-immutable-id>/streams/Microsoft-OTLP-Traces/otlp/v1/traces
+    workload-identity:
+      provider: azure
+      tenant-id: ${{ vars.AZURE_TENANT_ID }}
+      client-id: ${{ vars.AZURE_CLIENT_ID }}
+```
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `tenant-id` | required | Entra tenant ID (GUID) |
+| `client-id` | required | Client ID (GUID) of the app registration or user-assigned managed identity that holds the federated credential |
+| `audience` | `api://AzureADTokenExchange` | GitHub OIDC audience; must match the federated credential |
+| `scope` | `https://monitor.azure.com/.default` | Entra resource scope requested for the access token; must end with `/.default` |
+| `cloud` | `public` | Entra authority: `public` (`login.microsoftonline.com`), `usgovernment` (`login.microsoftonline.us`), or `china` (`login.chinacloudapi.cn`) |
+
+Literal `tenant-id` and `client-id` values are validated as GUIDs at compile time; `${{ ... }}` expressions are validated at run time. The compiler adds the Entra authority host to the network allowlist.
+
+Azure setup:
+
+1. Create an app registration or a user-assigned managed identity, and add a federated credential with issuer `https://token.actions.githubusercontent.com`, audience `api://AzureADTokenExchange`, and a subject that matches the workflow (for example `repo:<owner>/<repo>:ref:refs/heads/main`, or an environment subject).
+2. Assign the **Monitoring Metrics Publisher** role on the Data Collection Rule to that identity. Without a token, Azure Monitor returns HTTP 401; with a token whose identity lacks the role, it returns HTTP 403.
+
+Limitations:
+
+- The access token is acquired once per job and is not refreshed. Entra tokens typically last 60–90 minutes, so export from a job that runs longer than the token lifetime fails after expiry. Export failures do not fail the workflow.
+- Traces and logs share the logs Data Collection Endpoint and are routed to the `Microsoft-OTLP-Traces` and `Microsoft-OTLP-Logs` streams. Metrics are sent to the same host with the `Microsoft-OTLP-Metrics` stream. Azure Monitor can require a separate metrics ingestion endpoint, and if it does, metrics export is rejected. In that case, set `GH_AW_OTEL_METRICS` to `false` or route metrics through a collector.
+- `workload-identity` cannot be combined with `github-app`.
+
 ## Read telemetry through MCP
 
 Configure [`mcp-servers`](/gh-aw/reference/frontmatter-full/) when the agent needs to inspect telemetry that already exists in the backend. A typical Sentry read setup looks like this:

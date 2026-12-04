@@ -25497,22 +25497,48 @@ observability:
       audience: "example-value"
 
     # Exchange a GitHub Actions OIDC token for a cloud access token before OTLP
-    # export. Google Workload Identity Federation is currently supported.
+    # export. Supported providers: google (Workload Identity Federation) and azure
+    # (Microsoft Entra ID workload identity federation for Azure Monitor OTLP
+    # ingestion).
     # (optional)
     workload-identity:
       # Cloud workload identity provider.
       provider: "google"
 
-      # Google Workload Identity Provider resource name (e.g.
-      # projects/PROJECT_NUMBER/locations/global/workloadIdentityPools/POOL/providers/PROVIDER).
-      # The GitHub OIDC audience (https://iam.googleapis.com/...) and Google STS
-      # audience (//iam.googleapis.com/...) are derived from it; either fully-qualified
-      # form is also accepted.
+      # google: Workload Identity Provider resource name (e.g.
+      # projects/PROJECT_NUMBER/locations/global/workloadIdentityPools/POOL/providers/PROVIDER);
+      # the GitHub OIDC audience (https://iam.googleapis.com/...) and Google STS
+      # audience (//iam.googleapis.com/...) are derived from it, and either
+      # fully-qualified form is also accepted. azure: optional GitHub OIDC audience
+      # matching the Entra federated credential (default api://AzureADTokenExchange).
+      # (optional)
       audience: "example-value"
 
-      # Optional Google service account email to impersonate after STS token exchange.
+      # google only: optional Google service account email to impersonate after STS
+      # token exchange.
       # (optional)
       service-account: "example-value"
+
+      # azure only: Microsoft Entra tenant ID (GUID) or a GitHub Actions expression such
+      # as ${{ vars.AZURE_TENANT_ID }}.
+      # (optional)
+      tenant-id: "example-value"
+
+      # azure only: client ID (GUID) of the app registration or user-assigned managed
+      # identity holding the GitHub federated credential, or a GitHub Actions expression
+      # such as ${{ vars.AZURE_CLIENT_ID }}. The identity needs the Monitoring Metrics
+      # Publisher role on the data collection rule.
+      # (optional)
+      client-id: "example-value"
+
+      # azure only: Entra resource scope for the access token (default
+      # https://monitor.azure.com/.default).
+      # (optional)
+      scope: "example-value"
+
+      # azure only: Azure cloud whose Entra authority issues the token (default public).
+      # (optional)
+      cloud: "public"
 
   # Format 2: Disable compiler-managed OTLP configuration, including defaults and
   # imported settings, when set in the main workflow.

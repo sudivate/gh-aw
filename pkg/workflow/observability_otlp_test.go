@@ -2428,7 +2428,7 @@ func TestValidateOTLPWorkloadIdentity(t *testing.T) {
 			"audience": "some-audience",
 		}, nil))
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "provider must be google")
+		assert.Contains(t, err.Error(), "provider must be google or azure")
 	})
 
 	t.Run("missing audience is rejected", func(t *testing.T) {
@@ -2452,4 +2452,64 @@ func TestValidateOTLPWorkloadIdentity(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "cannot be combined")
 	})
+
+	const tenantID = "00000000-0000-0000-0000-000000000001"
+	const clientID = "00000000-0000-0000-0000-000000000002"
+
+	t.Run("azure configuration is valid with literal GUIDs and defaults", func(t *testing.T) {
+		assert.NoError(t, validateOTLPWorkloadIdentity(newData(map[string]any{
+			"provider":  "azure",
+			"tenant-id": tenantID,
+			"client-id": clientID,
+		}, nil)))
+	})
+
+	t.Run("azure configuration accepts expressions and explicit options", func(t *testing.T) {
+		assert.NoError(t, validateOTLPWorkloadIdentity(newData(map[string]any{
+			"provider":  "azure",
+			"tenant-id": "${{ vars.AZURE_TENANT_ID }}",
+			"client-id": "${{ vars.AZURE_CLIENT_ID }}",
+			"audience":  "api://AzureADTokenExchange",
+			"scope":     "https://monitor.azure.us/.default",
+			"cloud":     "usgovernment",
+		}, nil)))
+	})
+
+	azureErrors := []struct {
+		name     string
+		identity map[string]any
+		want     string
+	}{
+		{"missing tenant and client", map[string]any{"provider": "azure"}, "requires tenant-id, client-id"},
+		{"invalid tenant", map[string]any{"provider": "azure", "tenant-id": "contoso", "client-id": clientID}, "tenant-id must be a GUID"},
+		{"invalid client", map[string]any{"provider": "azure", "tenant-id": tenantID, "client-id": "not-a-guid"}, "client-id must be a GUID"},
+		{"invalid scope", map[string]any{"provider": "azure", "tenant-id": tenantID, "client-id": clientID, "scope": "https://monitor.azure.com"}, "scope must be a resource scope ending in /.default"},
+		{"invalid cloud", map[string]any{"provider": "azure", "tenant-id": tenantID, "client-id": clientID, "cloud": "germany"}, "cloud must be public, usgovernment, or china"},
+		{"service account", map[string]any{"provider": "azure", "tenant-id": tenantID, "client-id": clientID, "service-account": "sa@example.iam.gserviceaccount.com"}, "service-account is only supported with provider: google"},
+		{"google with azure fields", map[string]any{"provider": "google", "audience": "projects/1/locations/global/workloadIdentityPools/p/providers/gh", "tenant-id": tenantID, "cloud": "public"}, "fields cloud, tenant-id are only supported with provider: azure"},
+	}
+	for _, tt := range azureErrors {
+		t.Run("rejects "+tt.name, func(t *testing.T) {
+			err := validateOTLPWorkloadIdentity(newData(tt.identity, nil))
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tt.want)
+		})
+	}
+}
+
+// TestAllowOTLPEndpointDomainsAzureWorkloadIdentity verifies the Entra authority host
+// for the configured cloud is allowlisted alongside the OTLP endpoint.
+func TestAllowOTLPEndpointDomainsAzureWorkloadIdentity(t *testing.T) {
+	for cloud, host := range map[string]string{"": "login.microsoftonline.com", "usgovernment": "login.microsoftonline.us", "china": "login.chinacloudapi.cn"} {
+		identity := map[string]any{"provider": "azure", "tenant-id": "${{ vars.T }}", "client-id": "${{ vars.C }}"}
+		if cloud != "" {
+			identity["cloud"] = cloud
+		}
+		data := &WorkflowData{RawFrontmatter: map[string]any{"observability": map[string]any{"otlp": map[string]any{"workload-identity": identity}}}}
+		allowOTLPEndpointDomains(data, []otlpEndpointEntry{{URL: "https://dce.example.ingest.monitor.azure.com/dataCollectionRules/dcr-placeholder/streams/Microsoft-OTLP-Traces/otlp"}})
+		require.NotNil(t, data.NetworkPermissions)
+		assert.Contains(t, data.NetworkPermissions.Allowed, host, "cloud %q", cloud)
+		assert.Contains(t, data.NetworkPermissions.Allowed, "dce.example.ingest.monitor.azure.com")
+		assert.NotContains(t, data.NetworkPermissions.Allowed, "sts.googleapis.com")
+	}
 }

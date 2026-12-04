@@ -169,7 +169,11 @@ func (c *Compiler) generateOTLPOIDCMintStep(data *WorkflowData) []string { //nol
 	var audience string
 	var stsAudience string
 	if workloadIdentity != nil {
-		audience, stsAudience = googleWIFAudiences(workloadIdentity.Audience)
+		if isOTLPAzureWorkloadIdentity(workloadIdentity) {
+			audience = otlpAzureAudience(workloadIdentity)
+		} else {
+			audience, stsAudience = googleWIFAudiences(workloadIdentity.Audience)
+		}
 	} else {
 		audience = strings.TrimSpace(githubApp.Audience)
 	}
@@ -190,7 +194,25 @@ func (c *Compiler) generateOTLPOIDCMintStep(data *WorkflowData) []string { //nol
 		lines = append(lines, formatYAMLEnv("          ", "GH_AW_OTLP_OIDC_AUDIENCE", audience))
 	}
 
-	if workloadIdentity != nil {
+	if isOTLPAzureWorkloadIdentity(workloadIdentity) {
+		compilerYamlStepGenerationLog.Print("Generating Azure OTLP workload identity token exchange step before setup")
+		lines = append(lines,
+			"      - name: Exchange OTLP workload identity token\n",
+			fmt.Sprintf("        id: %s\n", otlpWIFExchangeStepID),
+			fmt.Sprintf("        uses: %s\n", getCachedActionPin("actions/github-script", data)),
+			"        env:\n",
+			fmt.Sprintf("          GH_AW_OTLP_OIDC_TOKEN: ${{ steps.%s.outputs.token }}\n", otlpOIDCMintStepID),
+		)
+		lines = append(lines, formatYAMLEnv("          ", "GH_AW_OTLP_AZURE_TENANT_ID", strings.TrimSpace(workloadIdentity.TenantID)))
+		lines = append(lines, formatYAMLEnv("          ", "GH_AW_OTLP_AZURE_CLIENT_ID", strings.TrimSpace(workloadIdentity.ClientID)))
+		lines = append(lines, formatYAMLEnv("          ", "GH_AW_OTLP_AZURE_SCOPE", otlpAzureScope(workloadIdentity)))
+		lines = append(lines, formatYAMLEnv("          ", "GH_AW_OTLP_AZURE_CLOUD", otlpAzureCloud(workloadIdentity)))
+		lines = append(lines,
+			"        with:\n",
+			"          script: |\n",
+		)
+		lines = append(lines, FormatJavaScriptForYAML(getExchangeOTLPAzureWorkloadIdentityScript())...)
+	} else if workloadIdentity != nil {
 		compilerYamlStepGenerationLog.Print("Generating Google OTLP workload identity token exchange step before setup")
 		lines = append(lines,
 			"      - name: Exchange OTLP workload identity token\n",

@@ -1,0 +1,155 @@
+# ADR: OTLP Export Authentication via Microsoft Entra Workload Identity Federation
+
+**Date**: 2026-08-12
+**Status**: Draft
+**Deciders**: Unknown
+**Related**: [ADR-50184](50184-otlp-export-auth-via-google-workload-identity-federation.md)
+
+---
+
+### Context
+
+ADR-50184 added `observability.otlp.workload-identity` with `provider: google`. In that flow, gh-aw mints a GitHub Actions OIDC token and exchanges it for a Google access token, so it can export OTLP without a stored secret. Azure Monitor now accepts OTLP natively through Data Collection Endpoints (DCEs) and Data Collection Rules (DCRs). The ingestion endpoint requires a Microsoft Entra ID access token for the `https://monitor.azure.com` resource. The token's identity needs the **Monitoring Metrics Publisher** role on the DCR. Without a token, the endpoint returns HTTP 401 `MissingToken`. With a token whose identity lacks the role, it returns HTTP 403.
+
+Today, Azure users must either run a collector that holds credentials or store a pre-minted bearer token as an Actions secret. That token expires within about 60–90 minutes, so the secret is impractical. Entra supports workload identity federation natively. In a client-credentials grant whose `client_assertion` is a GitHub OIDC JWT, Entra validates the JWT against a federated credential on an app registration or a user-assigned managed identity. gh-aw already performs this exact exchange for Azure inference connectors in `connector_azure_oidc.cjs`.
+
+### Decision
+
+Extend `workload-identity` with `provider: azure`. Reuse the existing mint → exchange → setup pipeline, and share the Entra request and response logic with the connector broker.
+
+#### Schema
+
+```yaml
+observability:
+  otlp:
+    endpoint: https://<logs-dce-domain>/datacollectionRules/<dcr-immutable-id>/streams/Microsoft-OTLP-Traces/otlp/v1/traces
+    workload-identity:
+      provider: azure                       # google | azure
+      tenant-id: ${{ vars.AZURE_TENANT_ID }} # required for azure (GUID)
+      client-id: ${{ vars.AZURE_CLIENT_ID }} # required for azure (GUID)
+      audience: api://AzureADTokenExchange   # optional; default shown
+      scope: https://monitor.azure.com/.default # optional; default shown
+      cloud: public                          # optional: public | usgovernment | china
+```
+
+- `provider` is the only property that is always required. Schema `if`/`then` rules require `audience` for `google`, and `tenant-id` plus `client-id` for `azure`.
+- `audience` is optional for Azure. It defaults to `api://AzureADTokenExchange`, the Entra default for federated credentials.
+
+#### Compile-time validation (`validateOTLPWorkloadIdentity`)
+
+- Dispatches on `provider`. An unknown provider produces the error `provider must be google or azure`.
+- Google requires `audience`. It rejects the Azure-only fields `tenant-id` and `cloud`.
+- Azure requires `tenant-id` and `client-id`, and rejects `service-account`.
+  - Literal values must be GUIDs. `${{ ... }}` expressions are accepted at compile time and validated at run time.
+  - `scope` must be a `https://` or `api://` resource URI, or a GUID, ending in `/.default`.
+  - `cloud` must be one of the known authorities.
+- The existing mutual exclusion with `observability.otlp.github-app` is unchanged.
+- The network allowlist gains only the Entra authority host for the configured cloud: `login.microsoftonline.com`, `login.microsoftonline.us` or `login.chinacloudapi.cn`.
+
+#### Generated steps and environment wiring
+
+For each span-emitting job, before the setup step:
+
+1. **Mint** (`mint-otlp-oidc-token`): `core.getIDToken(<audience>)`, with the audience set to `api://AzureADTokenExchange` by default.
+2. **Exchange** (`exchange-otlp-workload-identity-token`, the same step ID as Google). This is an inline `actions/github-script` step with these environment variables:
+   - `GH_AW_OTLP_OIDC_TOKEN`: the minted JWT.
+   - `GH_AW_OTLP_AZURE_TENANT_ID` and `GH_AW_OTLP_AZURE_CLIENT_ID`.
+   - `GH_AW_OTLP_AZURE_SCOPE`: defaults to `https://monitor.azure.com/.default`.
+   - `GH_AW_OTLP_AZURE_CLOUD`: defaults to `public`.
+3. **Setup** receives `otlp-oidc-token: ${{ steps.exchange-otlp-workload-identity-token.outputs.token }}`. The downstream path is unchanged: `action_setup_otlp.cjs` merges `Authorization: Bearer <token>` into the exporter headers.
+
+The compiler already grants `id-token: write` to jobs that use any workload identity, and it does so regardless of provider.
+
+#### Runtime flow and code sharing
+
+- `actions/setup/js/azure_entra_token.cjs` is a new dependency-free module that holds:
+  - the authority host map;
+  - GUID and scope validation;
+  - `buildAzureEntraTokenRequest`, which builds the `POST https://<authority>/<tenant>/oauth2/v2.0/token` request with `grant_type=client_credentials`, `client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer` and `client_assertion=<GitHub JWT>`;
+  - `parseAzureEntraTokenResponse`, which requires a `Bearer` token type and a positive integral `expires_in`.
+- `connector_azure_oidc.cjs` is refactored to use this module, and its behavior is unchanged.
+- `exchange_otlp_azure_workload_identity.cjs` performs the OTLP exchange.
+  - It runs before setup copies `.cjs` files to the runner, so it cannot `require` them. The compiler inlines the helper ahead of the script and publishes its functions on `globalThis.__ghAwAzureEntraToken`.
+  - The script falls back to `require` when it runs under unit tests.
+  - Embedded copies under `pkg/workflow/js/` are kept byte-identical, and a sync test enforces this.
+- The exchange step outputs `token`, which is masked, and `expires-at` in epoch seconds.
+
+#### Error handling and logging
+
+- The step masks the GitHub JWT and the Entra access token with `core.setSecret` before any output. It never logs tokens, assertions or response bodies.
+- Invalid configuration fails closed before any network call, with a message that names the fields to check and does not echo their values.
+- Network errors are replaced with a generic message, and the original error is not chained as `cause`, because fetch diagnostics can echo request data. Requests use `redirect: "error"` and a 30-second timeout.
+- A non-2xx response reports only the HTTP status and status text, and points to the federated credential's subject and audience as the likely cause.
+- If the exchange step fails, the job fails before the agent runs. This matches the Google provider: a configured but broken identity is a visible error rather than silently dropped telemetry. Export failures after setup remain non-fatal, as they are for all OTLP export.
+
+#### Token lifetime and refresh
+
+Entra access tokens for this flow typically last 60–90 minutes. The current Google provider acquires its token once per job and does not refresh it. Azure matches that behavior in this iteration, and each job mints its own token. A job that outlives its token gets 401 responses on later exports. Those failures are reported by the exporter diagnostics and do not fail the workflow.
+
+Proposed follow-up, applicable to both providers:
+
+- Persist `expires-at` alongside the token.
+- In `send_otlp_span.cjs`, re-run the provider exchange when less than 5 minutes remain, using `ACTIONS_ID_TOKEN_REQUEST_URL` and `ACTIONS_ID_TOKEN_REQUEST_TOKEN`, which exist in jobs with `id-token: write`.
+- Refresh only the in-process header, and mask the new token.
+
+This follow-up needs the exporter to run in-process with access to those runner variables. It also needs a decision on whether the agent sandbox may hold OIDC-request credentials. That decision is a security review item, so it is deferred.
+
+#### Per-signal endpoints
+
+The exporter rewrites `/streams/Microsoft-OTLP-(Traces|Logs|Metrics)/otlp` per signal on the configured host. This sends traces and logs to their streams on the logs DCE. Azure Monitor can ingest OTLP metrics through a separate metrics ingestion endpoint. When it does, metrics sent to the logs DCE are rejected, and users should set `GH_AW_OTEL_METRICS=false` or use a collector for metrics. A future iteration may add a per-signal endpoint override, such as `endpoint.metrics-url`.
+
+### Alternatives Considered
+
+#### Alternative 1: Pre-minted bearer token in an Actions secret
+
+This works today without code changes, but the token expires within about 90 minutes. It would need an external rotation job and storage of a credential with standing access. Rejected.
+
+#### Alternative 2: Collector with Azure credentials (for example, the OpenTelemetry Collector with the Azure Monitor exporter)
+
+This is robust and handles token refresh and metrics routing, but it requires users to deploy and operate infrastructure. It remains the recommended option for long-running jobs and for metrics until the follow-ups land.
+
+#### Alternative 3: A separate `observability.otlp.azure` block
+
+This would avoid overloading `workload-identity`, but it would fork the configuration model and duplicate the compiler pipeline. A provider discriminator keeps one well-understood mint → exchange → setup flow.
+
+#### Alternative 4: Duplicate the Entra logic instead of sharing it with `connector_azure_oidc.cjs`
+
+This is simpler to inline, but it creates two copies of security-sensitive validation that could drift. Rejected in favor of the shared helper module.
+
+### Consequences
+
+#### Positive
+- Keyless, collector-free export to Azure Monitor native OTLP, with short-lived job-scoped tokens.
+- A single, tested implementation of the Entra federated exchange shared by inference connectors and OTLP export.
+- Sovereign clouds are supported through `cloud`.
+
+#### Negative
+- Each span-emitting job makes one extra Entra round trip.
+- There is no token refresh: jobs longer than the token lifetime lose telemetry after expiry. The same limitation applies to Google.
+- Metrics may need a separate host that a single endpoint cannot express.
+- The allowlist gains one Entra authority host.
+
+#### Neutral
+- The schema `required` list for `workload-identity` changes from `[provider, audience]` to `[provider]` with conditional rules. Existing Google configurations are unaffected.
+
+### Security Considerations
+
+- No secrets are stored. Trust is anchored in the federated credential's issuer (`https://token.actions.githubusercontent.com`), subject and audience. Users should use narrow subjects, such as a specific branch or environment, instead of broad wildcards.
+- Grant **Monitoring Metrics Publisher** only on the target DCR, not at subscription scope.
+- Tokens are masked, and requests do not follow redirects. The authority host is fixed per cloud and is never derived from user input.
+
+### Test Plan
+
+- Go:
+  - `TestValidateOTLPWorkloadIdentity`, for Azure valid and error cases;
+  - `TestAllowOTLPEndpointDomainsAzureWorkloadIdentity`;
+  - `TestGenerateSetupStepExchangesAzureOTLPWorkloadIdentityToken`;
+  - `TestExchangeOTLPAzureWorkloadIdentityScriptsInSync` and `TestGetExchangeOTLPAzureWorkloadIdentityScript`.
+- JavaScript:
+  - `exchange_otlp_azure_workload_identity.test.cjs`, which covers the request shape, sovereign cloud, masking order, `expires-at`, fail-closed validation, HTTP errors, non-chained fetch errors, and malformed responses;
+  - the existing `connector_azure_oidc.test.cjs` and `setup_sh_file_lists.test.cjs` for the refactor.
+- Manual validation, not yet performed: run a workflow against a test DCR and confirm traces and logs ingestion, a 401 without the federated credential, and a 403 without the role assignment.
+
+---
+
+*Review and finalize before changing status from Draft to Accepted. Rename to `<PR#>-otlp-export-auth-via-azure-entra-workload-identity.md` once an upstream PR number exists.*

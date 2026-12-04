@@ -466,6 +466,48 @@ func TestGenerateSetupStepExchangesGoogleOTLPWorkloadIdentityTokenWithoutService
 	}
 }
 
+func TestGenerateSetupStepExchangesAzureOTLPWorkloadIdentityToken(t *testing.T) {
+	c := NewCompiler()
+	data := &WorkflowData{
+		Name: "my-workflow",
+		RawFrontmatter: map[string]any{
+			"observability": map[string]any{
+				"otlp": map[string]any{
+					"workload-identity": map[string]any{
+						"provider":  "azure",
+						"tenant-id": "${{ vars.AZURE_TENANT_ID }}",
+						"client-id": "${{ vars.AZURE_CLIENT_ID }}",
+					},
+				},
+			},
+		},
+	}
+
+	combined := strings.Join(c.generateSetupStep(data, "github/gh-aw/actions/setup@abc123", "${{ runner.temp }}/gh-aw", false, "", ""), "")
+
+	for _, want := range []string{
+		"id: mint-otlp-oidc-token",
+		`GH_AW_OTLP_OIDC_AUDIENCE: "api://AzureADTokenExchange"`,
+		"id: exchange-otlp-workload-identity-token",
+		"GH_AW_OTLP_AZURE_TENANT_ID: \"${{ vars.AZURE_TENANT_ID }}\"",
+		"GH_AW_OTLP_AZURE_CLIENT_ID: \"${{ vars.AZURE_CLIENT_ID }}\"",
+		`GH_AW_OTLP_AZURE_SCOPE: "https://monitor.azure.com/.default"`,
+		`GH_AW_OTLP_AZURE_CLOUD: "public"`,
+		"globalThis.__ghAwAzureEntraToken",
+		"buildAzureEntraTokenRequest",
+		"otlp-oidc-token: ${{ steps.exchange-otlp-workload-identity-token.outputs.token }}",
+	} {
+		if !strings.Contains(combined, want) {
+			t.Fatalf("expected setup step to contain %q, got:\n%s", want, combined)
+		}
+	}
+	for _, unwanted := range []string{"sts.googleapis.com", "GH_AW_OTLP_WIF_AUDIENCE"} {
+		if strings.Contains(combined, unwanted) {
+			t.Fatalf("expected Azure exchange to omit %q, got:\n%s", unwanted, combined)
+		}
+	}
+}
+
 func TestGoogleWIFAudiences(t *testing.T) {
 	const resource = "projects/123/locations/global/workloadIdentityPools/pool/providers/github"
 	for _, input := range []string{

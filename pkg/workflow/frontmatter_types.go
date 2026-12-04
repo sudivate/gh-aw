@@ -265,10 +265,19 @@ type OTLPGitHubAppConfig struct {
 }
 
 // OTLPWorkloadIdentityConfig configures cloud workload identity federation for OTLP export.
+//
+// Google uses Audience (workload identity provider) and optional ServiceAccount.
+// Azure uses TenantID and ClientID with optional Audience (GitHub OIDC audience,
+// default api://AzureADTokenExchange), Scope (default
+// https://monitor.azure.com/.default) and Cloud (public, usgovernment, china).
 type OTLPWorkloadIdentityConfig struct {
 	Provider       string `json:"provider,omitempty"`
 	Audience       string `json:"audience,omitempty"`
 	ServiceAccount string `json:"service-account,omitempty"`
+	TenantID       string `json:"tenant-id,omitempty"`
+	ClientID       string `json:"client-id,omitempty"`
+	Scope          string `json:"scope,omitempty"`
+	Cloud          string `json:"cloud,omitempty"`
 }
 
 // OTLPConfig holds configuration for OTLP (OpenTelemetry Protocol) trace export.
@@ -335,7 +344,7 @@ type OTLPConfig struct {
 	GitHubApp *OTLPGitHubAppConfig `json:"github-app,omitempty"`
 
 	// WorkloadIdentity exchanges a GitHub Actions OIDC token for a cloud access
-	// token before OTLP export. Google is currently the supported provider.
+	// token before OTLP export. Supported providers are google and azure.
 	WorkloadIdentity *OTLPWorkloadIdentityConfig `json:"workload-identity,omitempty"`
 }
 

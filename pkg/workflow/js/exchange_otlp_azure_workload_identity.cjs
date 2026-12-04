@@ -1,0 +1,100 @@
+// @ts-check
+// @safe-outputs-exempt SEC-004 — "body" references are HTTP transport payloads for OAuth token exchange, not GitHub content
+/**
+ * Exchanges a GitHub OIDC token for a Microsoft Entra ID access token using
+ * workload identity federation (client-credentials grant with the GitHub JWT
+ * as client assertion). The resulting token authenticates OTLP export to
+ * Azure Monitor's native OTLP ingestion endpoint.
+ *
+ * Environment variables:
+ * - GH_AW_OTLP_OIDC_TOKEN: the GitHub OIDC token minted for the federated credential audience
+ * - GH_AW_OTLP_AZURE_TENANT_ID: Entra tenant ID (GUID)
+ * - GH_AW_OTLP_AZURE_CLIENT_ID: app registration or user-assigned managed identity client ID (GUID)
+ * - GH_AW_OTLP_AZURE_SCOPE: resource scope (default https://monitor.azure.com/.default)
+ * - GH_AW_OTLP_AZURE_CLOUD: public (default), usgovernment, or china
+ *
+ * Sets the resulting access token as the step output "token" (masked) and the
+ * absolute expiry in epoch seconds as "expires-at". Tokens, assertions and raw
+ * response bodies are never logged.
+ */
+
+const AZURE_MONITOR_DEFAULT_SCOPE = "https://monitor.azure.com/.default";
+
+/**
+ * The compiler inlines azure_entra_token.cjs ahead of this script and publishes
+ * its helpers on globalThis because the step runs before setup copies files.
+ */
+function loadAzureEntraHelpers() {
+  /** @type {any} */
+  const inline = /** @type {any} */ globalThis.__ghAwAzureEntraToken;
+  return inline || require("./azure_entra_token.cjs");
+}
+
+/** @param {unknown} value */
+function maskSecret(value) {
+  core.setSecret(String(value));
+}
+
+async function main() {
+  const entra = loadAzureEntraHelpers();
+  const oidcToken = process.env.GH_AW_OTLP_OIDC_TOKEN;
+  if (!oidcToken) {
+    throw new Error("Missing GitHub OIDC token for Azure workload identity token exchange");
+  }
+  maskSecret(oidcToken);
+
+  const cloud = (process.env.GH_AW_OTLP_AZURE_CLOUD || "public").trim();
+  const request = entra.buildAzureEntraTokenRequest({
+    tenant: (process.env.GH_AW_OTLP_AZURE_TENANT_ID || "").trim(),
+    client: (process.env.GH_AW_OTLP_AZURE_CLIENT_ID || "").trim(),
+    scope: (process.env.GH_AW_OTLP_AZURE_SCOPE || AZURE_MONITOR_DEFAULT_SCOPE).trim(),
+    cloud,
+    assertion: oidcToken,
+  });
+  if (!request) {
+    throw new Error("Invalid Azure workload identity configuration. Verify observability.otlp.workload-identity.tenant-id and client-id are GUIDs, scope ends with /.default, and cloud is public, usgovernment, or china");
+  }
+
+  const started = Date.now();
+  let response;
+  try {
+    response = await fetch(request.url, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: request.body,
+      redirect: "error",
+      signal: AbortSignal.timeout(30_000),
+    });
+  } catch {
+    // Fetch diagnostics can echo request data; never chain them.
+    throw new Error("Azure workload identity token exchange request failed");
+  }
+  if (!response.ok) {
+    throw new Error(
+      `Azure workload identity token exchange failed with HTTP ${response.status} ${response.statusText}. Verify the federated credential on observability.otlp.workload-identity.client-id trusts this repository's OIDC subject and audience`
+    );
+  }
+
+  /** @type {any} */
+  let payload;
+  try {
+    payload = await response.json();
+  } catch {
+    throw new Error("Failed to parse Azure workload identity token exchange response");
+  }
+  const token = entra.parseAzureEntraTokenResponse(payload);
+  if (!token) {
+    throw new Error("Azure workload identity token exchange returned no usable access token");
+  }
+  maskSecret(token.accessToken);
+
+  const expiresAt = Math.floor(started / 1000) + token.expiresInSeconds;
+  core.info(`Acquired Azure workload identity token for OTLP export (expires in ${Math.floor(token.expiresInSeconds / 60)} minutes)`);
+  core.setOutput("token", token.accessToken);
+  core.setOutput("expires-at", String(expiresAt));
+  return token.accessToken;
+}
+
+if (typeof module !== "undefined" && module.exports) {
+  module.exports = { main };
+}
