@@ -192,11 +192,16 @@ async function main() {
           headers: { "content-type": "application/x-www-form-urlencoded" },
           body: request.body,
           redirect: "error",
+          credentials: "omit",
+          cache: "no-store",
           signal: AbortSignal.timeout(TOKEN_REQUEST_TIMEOUT_SECONDS * 1000),
         });
   } catch {
     // Fetch diagnostics can echo request data; never chain them.
     throw new Error("Azure workload identity token exchange request failed");
+  }
+  if (response.redirected) {
+    throw new Error("Azure workload identity token exchange refused a redirected response");
   }
   if (!response.ok) {
     throw new Error(

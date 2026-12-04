@@ -58,6 +58,8 @@ describe("exchange_otlp_azure_workload_identity", () => {
     expect(url).toBe(`https://login.microsoftonline.com/${TENANT}/oauth2/v2.0/token`);
     expect(options.method).toBe("POST");
     expect(options.redirect).toBe("error");
+    expect(options.credentials).toBe("omit");
+    expect(options.cache).toBe("no-store");
     const params = new URLSearchParams(options.body.toString());
     expect(params.get("client_id")).toBe(CLIENT);
     expect(params.get("scope")).toBe("https://monitor.azure.com/.default");
@@ -179,6 +181,25 @@ describe("exchange_otlp_azure_workload_identity", () => {
     const error = await main().catch(e => e);
     expect(error.message).toBe("Azure workload identity token exchange request failed");
     expect(error.cause).toBeUndefined();
+  });
+
+  it("refuses a redirected token response", async () => {
+    fetchMock.mockResolvedValueOnce({ ...jsonResponse({ access_token: "redirected", token_type: "Bearer", expires_in: 3600 }), redirected: true });
+
+    await expect(main()).rejects.toThrow("refused a redirected response");
+    expect(mockCore.setOutput).not.toHaveBeenCalled();
+  });
+
+  it.each(["https_proxy", "ALL_PROXY", "all_proxy"])("routes the request through curl when %s is set", async key => {
+    process.env[key] = "http://proxy.example:3128";
+    const spawnSync = vi.spyOn(req("child_process"), "spawnSync").mockReturnValueOnce({ status: 0, stdout: Buffer.from('{"access_token":"proxied","token_type":"Bearer","expires_in":3600}\n200') });
+    try {
+      await expect(main()).resolves.toBe("proxied");
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(spawnSync.mock.calls[0][0]).toBe("curl");
+    } finally {
+      spawnSync.mockRestore();
+    }
   });
 
   describe("through a proxy", () => {

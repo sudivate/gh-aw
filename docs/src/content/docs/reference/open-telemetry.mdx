@@ -211,7 +211,7 @@ observability:
 | `audience` | `api://AzureADTokenExchange` | GitHub OIDC audience; must match the federated credential |
 | `azure-cloud` | `public` | Entra authority: `public` (`login.microsoftonline.com`), `usgovernment` (`login.microsoftonline.us`), or `china` (`login.chinacloudapi.cn`) |
 
-The access token is always requested for the Azure Monitor scope of `azure-cloud` (`https://monitor.azure.com/.default`, `https://monitor.azure.us/.default`, or `https://monitor.azure.cn/.default`), so it can only be used for telemetry ingestion. When `HTTPS_PROXY` (or `https_proxy`) is set, the token request goes through the proxy using `curl`, with redirects disabled, a 30-second timeout and a 64 KiB response limit; the GitHub assertion is sent on stdin, not on the command line.
+The access token is always requested for the Azure Monitor scope of `azure-cloud` (`https://monitor.azure.com/.default`, `https://monitor.azure.us/.default`, or `https://monitor.azure.cn/.default`), so it can only be used for telemetry ingestion. When `HTTPS_PROXY` or `ALL_PROXY` (or their lowercase forms) is set, the token request goes through the proxy using `curl`, with redirects disabled, a 30-second timeout and a 64 KiB response limit; the GitHub assertion is sent on stdin, not on the command line.
 
 Literal `azure-tenant-id` and `azure-client-id` values are validated as GUIDs at compile time; `${{ ... }}` expressions are validated at run time. The compiler adds the Entra authority host to the network allowlist.
 
