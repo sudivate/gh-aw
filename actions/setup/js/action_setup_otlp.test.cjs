@@ -411,6 +411,19 @@ describe("action_setup_otlp.cjs", () => {
       expect(readFileSync(envFile, "utf8")).toContain("Authorization=");
       expect(readFileSync(envFile, "utf8")).toContain(minted);
     });
+
+    it("merges Authorization into metrics_headers when present", async () => {
+      const minted = "oidc" + "-metrics" + "-value";
+      process.env.INPUT_OTLP_OIDC_TOKEN = minted;
+      process.env.GH_AW_OTLP_ENDPOINTS = JSON.stringify([{ url: "https://otlp-a.example.com", metrics_url: "https://metrics.example.com/v1/metrics", metrics_headers: "X-Tenant=acme" }, { url: "https://otlp-b.example.com" }]);
+
+      await run();
+
+      const endpoints = JSON.parse(process.env.GH_AW_OTLP_ENDPOINTS || "[]");
+      expect(endpoints[0].metrics_headers).toContain("X-Tenant=acme");
+      expect(endpoints[0].metrics_headers).toContain(`Authorization=Bearer ${minted}`);
+      expect(endpoints[1].metrics_headers).toBeUndefined();
+    });
   });
 
   describe("SETUP_START_MS propagation", () => {

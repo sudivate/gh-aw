@@ -491,7 +491,6 @@ func TestGenerateSetupStepExchangesAzureOTLPWorkloadIdentityToken(t *testing.T) 
 		"id: exchange-otlp-workload-identity-token",
 		"GH_AW_OTLP_AZURE_TENANT_ID: \"${{ vars.AZURE_TENANT_ID }}\"",
 		"GH_AW_OTLP_AZURE_CLIENT_ID: \"${{ vars.AZURE_CLIENT_ID }}\"",
-		`GH_AW_OTLP_AZURE_SCOPE: "https://monitor.azure.com/.default"`,
 		`GH_AW_OTLP_AZURE_CLOUD: "public"`,
 		"globalThis.__ghAwAzureEntraToken",
 		"buildAzureEntraTokenRequest",
@@ -501,7 +500,7 @@ func TestGenerateSetupStepExchangesAzureOTLPWorkloadIdentityToken(t *testing.T) 
 			t.Fatalf("expected setup step to contain %q, got:\n%s", want, combined)
 		}
 	}
-	for _, unwanted := range []string{"sts.googleapis.com", "GH_AW_OTLP_WIF_AUDIENCE"} {
+	for _, unwanted := range []string{"sts.googleapis.com", "GH_AW_OTLP_WIF_AUDIENCE", "GH_AW_OTLP_AZURE_SCOPE:"} {
 		if strings.Contains(combined, unwanted) {
 			t.Fatalf("expected Azure exchange to omit %q, got:\n%s", unwanted, combined)
 		}

@@ -1148,18 +1148,29 @@ const otlpGoogleWorkloadIdentityExample = "\n\nobservability:\n  otlp:\n    work
 
 const otlpAzureWorkloadIdentityExample = "\n\nobservability:\n  otlp:\n    workload-identity:\n      provider: azure\n      azure-tenant-id: ${{ vars.AZURE_TENANT_ID }}\n      azure-client-id: ${{ vars.AZURE_CLIENT_ID }}"
 
+const otlpAzureEndpointExample = "\n\nobservability:\n  otlp:\n    endpoint:\n      url: https://<dce>.<region>-1.ingest.monitor.azure.com/dataCollectionRules/<dcr-immutable-id>/streams/Microsoft-OTLP-Traces/otlp\n      metrics-url: https://<dce>.<region>-1.metrics.ingest.monitor.azure.com/dataCollectionRules/<dcr-immutable-id>/streams/Microsoft-OTLP-Metrics/otlp/v1/metrics"
+
 var otlpAzureGUIDPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$`)
+
+// otlpSafeHost returns only the host of raw for error messages, because full OTLP
+// URLs can carry credentials in userinfo, paths or query strings.
+func otlpSafeHost(raw string) string {
+	if u, err := url.Parse(strings.TrimSpace(raw)); err == nil && u.Hostname() != "" {
+		return u.Hostname()
+	}
+	return "unparseable URL"
+}
 
 // validateOTLPMetricsURLs requires static metrics URLs to use https, or http to a
 // loopback collector, because they receive the same credentials as the endpoint URL.
 func validateOTLPMetricsURLs(workflowData *WorkflowData) error {
 	entries, _ := resolveOTLPEndpointEntries(workflowData)
-	for _, entry := range entries {
+	for i, entry := range entries {
 		metricsURL := strings.TrimSpace(entry.MetricsURL)
 		if metricsURL == "" || containsExpression(metricsURL) || isOTLPSecureTransportURL(metricsURL) {
 			continue
 		}
-		return errors.New("observability.otlp metrics-url and metrics-endpoint must use https:// (http:// is only allowed for localhost collectors). Example:\n\nobservability:\n  otlp:\n    endpoint:\n      url: https://collector.example.com/v1/traces\n      metrics-url: https://metrics.example.com/v1/metrics")
+		return fmt.Errorf("observability.otlp endpoint %d metrics-url (host %q) must use https:// (http:// is only allowed for localhost collectors). Example:\n\nobservability:\n  otlp:\n    endpoint:\n      url: https://collector.example.com/v1/traces\n      metrics-url: https://metrics.example.com/v1/metrics", i+1, otlpSafeHost(metricsURL))
 	}
 	return nil
 }
@@ -1195,7 +1206,7 @@ func validateOTLPGoogleWorkloadIdentity(workloadIdentity *OTLPWorkloadIdentityCo
 		return errors.New("observability.otlp.workload-identity.audience is required. Example:" + otlpGoogleWorkloadIdentityExample)
 	}
 	var azureOnly []string
-	for name, value := range map[string]string{"azure-tenant-id": workloadIdentity.TenantID, "azure-client-id": workloadIdentity.ClientID, "azure-scope": workloadIdentity.Scope, "azure-cloud": workloadIdentity.Cloud} {
+	for name, value := range map[string]string{"azure-tenant-id": workloadIdentity.TenantID, "azure-client-id": workloadIdentity.ClientID, "azure-cloud": workloadIdentity.Cloud} {
 		if strings.TrimSpace(value) != "" {
 			azureOnly = append(azureOnly, name)
 		}
@@ -1231,18 +1242,14 @@ func validateOTLPAzureWorkloadIdentity(workflowData *WorkflowData, workloadIdent
 	if _, ok := otlpAzureAuthorityHosts[cloud]; !ok {
 		return errors.New("observability.otlp.workload-identity.azure-cloud must be public, usgovernment, or china")
 	}
-	monitorScope := otlpAzureMonitorScope(cloud)
-	if scope := strings.TrimSpace(workloadIdentity.Scope); scope != "" && !containsExpression(scope) && !strings.EqualFold(scope, monitorScope) {
-		return fmt.Errorf("observability.otlp.workload-identity.azure-scope must be the Azure Monitor scope %s for azure-cloud %s; omit it to use the default", monitorScope, cloud)
-	}
 	entries, _ := resolveOTLPEndpointEntries(workflowData)
-	for _, entry := range entries {
-		for _, target := range []string{entry.URL, entry.MetricsURL} {
-			target = strings.TrimSpace(target)
-			if target == "" || containsExpression(target) || isOTLPAzureMonitorURL(target, cloud) {
+	for i, entry := range entries {
+		for _, target := range []struct{ field, value string }{{"url", entry.URL}, {"metrics-url", entry.MetricsURL}} {
+			value := strings.TrimSpace(target.value)
+			if value == "" || containsExpression(value) || isOTLPAzureMonitorURL(value, cloud) {
 				continue
 			}
-			return fmt.Errorf("observability.otlp endpoints receive the Azure workload identity token, so url and metrics-url must be https:// Azure Monitor ingestion URLs on the default port ending in .%s (or a localhost collector)", otlpAzureMonitorDomains[cloud])
+			return fmt.Errorf("observability.otlp endpoint %d %s (host %q) receives the Azure workload identity token, so it must be an https:// Azure Monitor ingestion URL on the default port ending in .%s (or a localhost collector). Example:%s", i+1, target.field, otlpSafeHost(value), otlpAzureMonitorDomains[cloud], otlpAzureEndpointExample)
 		}
 	}
 	return nil

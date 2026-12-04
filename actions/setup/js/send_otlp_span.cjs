@@ -1282,7 +1282,8 @@ function formatOTLPExportFailureMessage(response, reason) {
  * @typedef {Object} OTLPEndpointEntry
  * @property {string} url      - OTLP base URL (e.g. https://traces.example.com:4317)
  * @property {string} [headers] - Per-endpoint headers in "key=value,key=value" format
- * @property {string} [metrics_url] - Replaces url for the metrics signal (e.g. Azure Monitor's metrics ingestion host)
+ * @property {string} [metrics_url] - Replaces url for the metrics signal (e.g. Azure Monitor's metrics ingestion host); used as the final URL
+ * @property {string} [metrics_headers] - Headers normalized for metrics_url when they differ from headers (e.g. only one URL is a Sentry host)
  */
 
 /**
@@ -1368,11 +1369,15 @@ function parseOTLPEndpoints() {
           }
           return true;
         })
-        .map(e => ({
-          url: e.url,
-          ...(typeof e.headers === "string" && e.headers ? { headers: e.headers } : {}),
-          ...(typeof e.metrics_url === "string" && isSecureOTLPTransportURL(e.metrics_url) ? { metrics_url: e.metrics_url.trim() } : {}),
-        }));
+        .map(e => {
+          const metricsURL = typeof e.metrics_url === "string" && isSecureOTLPTransportURL(e.metrics_url) ? e.metrics_url.trim() : "";
+          return {
+            url: e.url,
+            ...(typeof e.headers === "string" && e.headers ? { headers: e.headers } : {}),
+            ...(metricsURL ? { metrics_url: metricsURL } : {}),
+            ...(metricsURL && typeof e.metrics_headers === "string" && e.metrics_headers ? { metrics_headers: e.metrics_headers } : {}),
+          };
+        });
       return valid;
     }
   } catch {
@@ -1395,14 +1400,19 @@ function parseOTLPEndpoints() {
  */
 async function sendOTLPToAllEndpoints(endpoints, payload, opts = {}) {
   const results = await Promise.allSettled(
-    endpoints.map(ep =>
-      sendOTLPSpan(opts.signal === "metrics" && ep.metrics_url ? ep.metrics_url : ep.url, payload, {
+    endpoints.map(ep => {
+      // An explicit metrics URL is the final signal URL (like
+      // OTEL_EXPORTER_OTLP_METRICS_ENDPOINT) and carries headers normalized for it.
+      const useMetricsURL = opts.signal === "metrics" && Boolean(ep.metrics_url);
+      const headers = useMetricsURL && ep.metrics_headers !== undefined ? ep.metrics_headers : ep.headers;
+      return sendOTLPSpan(useMetricsURL && ep.metrics_url ? ep.metrics_url : ep.url, payload, {
         ...opts,
+        exactURL: useMetricsURL,
         // Pass per-endpoint headers so each collector receives only its own
         // credentials (not the merged set from a different endpoint).
-        headersOverride: ep.headers !== undefined ? ep.headers : "",
-      })
-    )
+        headersOverride: headers !== undefined ? headers : "",
+      });
+    })
   );
   return results.map(result => result.status === "fulfilled" && result.value === true);
 }
@@ -1423,12 +1433,12 @@ async function sendOTLPToAllEndpoints(endpoints, payload, opts = {}) {
  * for the matching signal;
  * both accept `http/json` (the compatibility default) or `http/protobuf`.
  *
- * @param {string} endpoint  - OTLP base URL (e.g. https://traces.example.com:4317)
+ * @param {string} endpoint  - OTLP base URL (e.g. https://traces.example.com:4317), or the final URL when exactURL is true
  * @param {any} payload   - Serialisable OTLP JSON object
- * @param {{ maxRetries?: number, baseDelayMs?: number, skipJSONL?: boolean, headersOverride?: string, signal?: "traces" | "logs" | "metrics", sanitize?: (payload: any) => any }} [opts]
+ * @param {{ maxRetries?: number, baseDelayMs?: number, skipJSONL?: boolean, headersOverride?: string, signal?: "traces" | "logs" | "metrics", sanitize?: (payload: any) => any, exactURL?: boolean }} [opts]
  * @returns {Promise<boolean>}
  */
-async function sendOTLPSpan(endpoint, payload, { maxRetries = 2, baseDelayMs = 100, skipJSONL = false, headersOverride = undefined, signal = "traces", sanitize = sanitizeOTLPPayload } = {}) {
+async function sendOTLPSpan(endpoint, payload, { maxRetries = 2, baseDelayMs = 100, skipJSONL = false, headersOverride = undefined, signal = "traces", sanitize = sanitizeOTLPPayload, exactURL = false } = {}) {
   if (signal === "metrics" && process.env.GH_AW_OTEL_METRICS !== "true") {
     return false;
   }
@@ -1446,7 +1456,7 @@ async function sendOTLPSpan(endpoint, payload, { maxRetries = 2, baseDelayMs = 1
   const signalBase = base.replace(/\/v1\/(?:traces|logs|metrics)$/, "");
   const azureSignal = signal === "metrics" ? "Metrics" : signal === "logs" ? "Logs" : "Traces";
   const signalBaseForExport = signalBase.replace(/\/streams\/Microsoft-OTLP-(?:Traces|Logs|Metrics)\/otlp$/, () => `/streams/Microsoft-OTLP-${azureSignal}/otlp`);
-  const url = (signal === "traces" ? base + (base.endsWith("/v1/traces") ? "" : "/v1/traces") : signalBaseForExport + `/v1/${signal}`) + suffix;
+  const url = exactURL ? endpoint.trim() : (signal === "traces" ? base + (base.endsWith("/v1/traces") ? "" : "/v1/traces") : signalBaseForExport + `/v1/${signal}`) + suffix;
   // Use headersOverride when explicitly provided (including empty string, which means
   // "this endpoint has no configured headers" in the multi-endpoint fan-out path).
   // Fall back to OTEL_EXPORTER_OTLP_HEADERS only when headersOverride is absent

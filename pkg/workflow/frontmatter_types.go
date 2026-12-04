@@ -268,15 +268,14 @@ type OTLPGitHubAppConfig struct {
 //
 // Google uses Audience (workload identity provider) and optional ServiceAccount.
 // Azure uses TenantID and ClientID with optional Audience (GitHub OIDC audience,
-// default api://AzureADTokenExchange), Scope (default
-// https://monitor.azure.com/.default) and Cloud (public, usgovernment, china).
+// default api://AzureADTokenExchange) and Cloud (public, usgovernment, china).
+// The Azure token scope is always the cloud's Azure Monitor scope.
 type OTLPWorkloadIdentityConfig struct {
 	Provider       string `json:"provider,omitempty"`
 	Audience       string `json:"audience,omitempty"`
 	ServiceAccount string `json:"service-account,omitempty"`
 	TenantID       string `json:"azure-tenant-id,omitempty"`
 	ClientID       string `json:"azure-client-id,omitempty"`
-	Scope          string `json:"azure-scope,omitempty"`
 	Cloud          string `json:"azure-cloud,omitempty"`
 }
 

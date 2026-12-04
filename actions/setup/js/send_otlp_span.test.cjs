@@ -8291,6 +8291,14 @@ describe("parseOTLPEndpoints", () => {
     expect(parseOTLPEndpoints()).toEqual([{ url: "https://a.example.com", metrics_url: "https://metrics.example.com/v1/metrics" }, { url: "https://b.example.com" }]);
   });
 
+  it("keeps metrics_headers only alongside a metrics_url", () => {
+    process.env.GH_AW_OTLP_ENDPOINTS = JSON.stringify([
+      { url: "https://a.example.com", headers: "x-sentry-auth=t", metrics_url: "https://metrics.example.com/v1/metrics", metrics_headers: "Authorization=t" },
+      { url: "https://b.example.com", metrics_headers: "Authorization=t" },
+    ]);
+    expect(parseOTLPEndpoints()).toEqual([{ url: "https://a.example.com", headers: "x-sentry-auth=t", metrics_url: "https://metrics.example.com/v1/metrics", metrics_headers: "Authorization=t" }, { url: "https://b.example.com" }]);
+  });
+
   it("drops a metrics_url that would send credentials over insecure transport", () => {
     process.env.GH_AW_OTLP_ENDPOINTS = JSON.stringify([
       { url: "https://a.example.com", metrics_url: "http://metrics.example.com/v1/metrics" },
@@ -8464,6 +8472,30 @@ describe("sendOTLPToAllEndpoints", () => {
 
     expect(mockFetch.mock.calls.map(c => c[0])).toEqual(["https://metrics.example.com/dcr-test/streams/Custom-Metrics-Otel/otlp/v1/metrics", "https://logs.example.com/dcr-test/streams/Microsoft-OTLP-Logs/otlp/v1/logs"]);
     expect(mockFetch.mock.calls[0][1].headers.Authorization).toBe("Bearer t");
+  });
+
+  it("uses metrics_url verbatim as the final URL and sends metrics_headers to it", async () => {
+    vi.stubEnv("GH_AW_OTEL_METRICS", "true");
+    const mockFetch = vi.fn().mockResolvedValue({ ok: true, status: 200, statusText: "OK" });
+    vi.stubGlobal("fetch", mockFetch);
+    const endpoints = [
+      {
+        url: "https://o1.ingest.sentry.io/api/1/otlp",
+        metrics_url: "https://dce.example.metrics.ingest.monitor.azure.com/dataCollectionRules/dcr-placeholder/streams/Microsoft-OTLP-Traces/otlp/custom-ingest",
+        headers: "x-sentry-auth=sentry t",
+        metrics_headers: "Authorization=Bearer t",
+      },
+    ];
+
+    await sendOTLPToAllEndpoints(endpoints, { resourceMetrics: [] }, { skipJSONL: true, signal: "metrics" });
+    await sendOTLPToAllEndpoints(endpoints, { resourceLogs: [] }, { skipJSONL: true, signal: "logs" });
+
+    expect(mockFetch.mock.calls[0][0]).toBe("https://dce.example.metrics.ingest.monitor.azure.com/dataCollectionRules/dcr-placeholder/streams/Microsoft-OTLP-Traces/otlp/custom-ingest");
+    expect(mockFetch.mock.calls[0][1].headers).toMatchObject({ Authorization: "Bearer t" });
+    expect(mockFetch.mock.calls[0][1].headers["x-sentry-auth"]).toBeUndefined();
+    expect(mockFetch.mock.calls[1][0]).toBe("https://o1.ingest.sentry.io/api/1/otlp/v1/logs");
+    expect(mockFetch.mock.calls[1][1].headers).toMatchObject({ "x-sentry-auth": "sentry t" });
+    expect(mockFetch.mock.calls[1][1].headers.Authorization).toBeUndefined();
   });
 
   it("routes Azure metrics to the metrics stream", async () => {

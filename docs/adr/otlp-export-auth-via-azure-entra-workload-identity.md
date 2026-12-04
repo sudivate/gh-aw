@@ -28,7 +28,6 @@ observability:
       azure-tenant-id: ${{ vars.AZURE_TENANT_ID }} # required for azure (GUID)
       azure-client-id: ${{ vars.AZURE_CLIENT_ID }} # required for azure (GUID)
       audience: api://AzureADTokenExchange   # optional; default shown
-      azure-scope: https://monitor.azure.com/.default # optional; default shown
       azure-cloud: public                          # optional: public | usgovernment | china
 ```
 
@@ -38,13 +37,13 @@ observability:
 #### Compile-time validation (`validateOTLPWorkloadIdentity`)
 
 - Dispatches on `provider`. An unknown provider produces the error `provider must be google or azure`.
-- Azure fields use the `azure-` prefix so they match upstream HTTP MCP `auth` (`provider: azure` with `azure-tenant-id`, `azure-client-id`, `azure-scope` and `azure-cloud`). A workflow then configures Entra federation the same way for MCP servers and for OTLP export.
-- Google requires `audience`. It rejects the Azure-only fields `azure-tenant-id`, `azure-client-id`, `azure-scope` and `azure-cloud`.
+- Azure fields use the `azure-` prefix so they match upstream HTTP MCP `auth` (`provider: azure` with `azure-tenant-id`, `azure-client-id`, `azure-scope` and `azure-cloud`). OTLP export omits `azure-scope`: the token is always requested for the Azure Monitor scope of the configured cloud. A workflow then configures Entra federation the same way for MCP servers and for OTLP export.
+- Google requires `audience`. It rejects the Azure-only fields `azure-tenant-id`, `azure-client-id` and `azure-cloud`.
 - Azure requires `azure-tenant-id` and `azure-client-id`, and rejects `service-account`.
   - Literal values must be GUIDs. `${{ ... }}` expressions are accepted at compile time and validated at run time.
-  - `azure-scope` must be the Azure Monitor scope of the configured cloud (`https://monitor.azure.com/.default`, `https://monitor.azure.us/.default` or `https://monitor.azure.cn/.default`), and defaults to it. This keeps the token, which later steps in the job can read from the exporter headers, limited to telemetry ingestion.
+  - There is no `azure-scope` field. The exchange derives the scope from `azure-cloud` (`https://monitor.azure.com/.default`, `https://monitor.azure.us/.default` or `https://monitor.azure.cn/.default`). This keeps the token, which later steps in the job can read from the exporter headers, limited to telemetry ingestion.
   - Every endpoint `url` and `metrics-url` must be an `https://` Azure Monitor ingestion URL for the cloud on the default port (host ending in `.monitor.azure.com`, `.monitor.azure.us` or `.monitor.azure.cn`, with DNS-shaped labels), or a loopback collector. URLs with user info are rejected. The compiler and the runtime exchange apply the same rule, and the exchange fails closed when `GH_AW_OTLP_ENDPOINTS` cannot be parsed. This applies to endpoints from imported workflows too, so an import cannot direct the token to another host.
-  - The exchange step repeats the scope and endpoint checks at run time, before any network call, so values supplied through `${{ ... }}` expressions are held to the same rules.
+  - The exchange step repeats the endpoint checks at run time, before any network call, so values supplied through `${{ ... }}` expressions are held to the same rules.
   - `azure-cloud` must be one of the known authorities.
 - The existing mutual exclusion with `observability.otlp.github-app` is unchanged.
 - The network allowlist gains only the Entra authority host for the configured cloud: `login.microsoftonline.com`, `login.microsoftonline.us` or `login.chinacloudapi.cn`.
@@ -57,7 +56,6 @@ For each span-emitting job, before the setup step:
 2. **Exchange** (`exchange-otlp-workload-identity-token`, the same step ID as Google). This is an inline `actions/github-script` step with these environment variables:
    - `GH_AW_OTLP_OIDC_TOKEN`: the minted JWT.
    - `GH_AW_OTLP_AZURE_TENANT_ID` and `GH_AW_OTLP_AZURE_CLIENT_ID`.
-   - `GH_AW_OTLP_AZURE_SCOPE`: defaults to the Azure Monitor scope of the cloud, for example `https://monitor.azure.com/.default`.
    - `GH_AW_OTLP_AZURE_CLOUD`: defaults to `public`.
 3. **Setup** receives `otlp-oidc-token: ${{ steps.exchange-otlp-workload-identity-token.outputs.token }}`. The downstream path is unchanged: `action_setup_otlp.cjs` merges `Authorization: Bearer <token>` into the exporter headers.
 
@@ -82,6 +80,8 @@ The compiler already grants `id-token: write` to jobs that use any workload iden
 - The step masks the GitHub JWT and the Entra access token with `core.setSecret` before any output. It never logs tokens, assertions or response bodies.
 - Invalid configuration fails closed before any network call, with a message that names the fields to check and does not echo their values.
 - Network errors are replaced with a generic message, and the original error is not chained as `cause`, because fetch diagnostics can echo request data. Requests use `redirect: "error"` and a 30-second timeout.
+- When `HTTPS_PROXY` or `https_proxy` is set, the request goes through `curl`, which honors the proxy, with `--disable` (no `.curlrc`), no `--location`, `--proto =https`, a 30-second timeout and a 64 KiB response limit. The request body, including the GitHub assertion, is sent on stdin so it never appears in process arguments. Node's `fetch` does not use the proxy variables, so without this the exchange would fail on proxied runners.
+- Compile-time endpoint errors name the endpoint index, the field (`url`, `metrics-url` or `metrics-endpoint`) and the host only, and include a placeholder example. They never echo the full URL, which can contain path or query secrets.
 - A non-2xx response reports only the HTTP status and status text, and points to the federated credential's subject and audience as the likely cause.
 - If the exchange step fails, the job fails before the agent runs. This matches the Google provider: a configured but broken identity is a visible error rather than silently dropped telemetry. Export failures after setup remain non-fatal, as they are for all OTLP export.
 
@@ -106,7 +106,7 @@ The schema therefore adds a per-endpoint metrics URL:
 - `observability.otlp.metrics-endpoint` for the string `endpoint` form.
 - `metrics-url` on object and array endpoint entries.
 
-The compiler encodes it as `metrics_url` in `GH_AW_OTLP_ENDPOINTS` and adds its host to the network allowlist. Because it receives the endpoint credentials, it must use `https://` (or `http://` to a loopback collector) for every backend. The compiler rejects other literal values, and the exporter ignores them at run time. The exporter sends the metrics signal to `metrics_url` when it is set, with the same headers and workload-identity token, and leaves the URL unchanged (no stream rewrite). Traces and logs still use `url`. The setting is backend-neutral and applies to any split-host OTLP backend. It covers gh-aw's own metrics, not metrics emitted directly by the engine or the MCP gateway.
+The compiler encodes it as `metrics_url` in `GH_AW_OTLP_ENDPOINTS` and adds its host to the network allowlist. Because it receives the endpoint credentials, it must use `https://` (or `http://` to a loopback collector) for every backend. The compiler rejects other literal values, and the exporter ignores them at run time. The exporter sends the metrics signal to `metrics_url` when it is set, using it as the final URL: it does not append `/v1/metrics` or rewrite the stream, matching `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` semantics. Azure metrics URLs must therefore end in `/otlp/v1/metrics`. Headers are normalized separately for the metrics host and encoded as `metrics_headers` when they differ from the trace endpoint's (for example, a Sentry trace endpoint whose `Authorization` header is rewritten to `x-sentry-auth`). The setup step merges the workload-identity token into both. Traces and logs still use `url`. The setting is backend-neutral and applies to any split-host OTLP backend. It covers gh-aw's own metrics, not metrics emitted directly by the engine or the MCP gateway.
 
 ### Alternatives Considered
 

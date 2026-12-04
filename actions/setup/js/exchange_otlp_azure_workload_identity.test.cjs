@@ -26,7 +26,7 @@ function jsonResponse(body, init = {}) {
   };
 }
 
-const ENV_KEYS = ["GH_AW_OTLP_OIDC_TOKEN", "GH_AW_OTLP_AZURE_TENANT_ID", "GH_AW_OTLP_AZURE_CLIENT_ID", "GH_AW_OTLP_AZURE_SCOPE", "GH_AW_OTLP_AZURE_CLOUD", "GH_AW_OTLP_ENDPOINTS"];
+const ENV_KEYS = ["GH_AW_OTLP_OIDC_TOKEN", "GH_AW_OTLP_AZURE_TENANT_ID", "GH_AW_OTLP_AZURE_CLIENT_ID", "GH_AW_OTLP_AZURE_CLOUD", "GH_AW_OTLP_ENDPOINTS", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"];
 
 describe("exchange_otlp_azure_workload_identity", () => {
   /** @type {any} */
@@ -76,9 +76,8 @@ describe("exchange_otlp_azure_workload_identity", () => {
     vi.restoreAllMocks();
   });
 
-  it("uses the sovereign cloud authority and a custom scope", async () => {
+  it("uses the sovereign cloud authority and scope", async () => {
     process.env.GH_AW_OTLP_AZURE_CLOUD = "usgovernment";
-    process.env.GH_AW_OTLP_AZURE_SCOPE = "https://monitor.azure.us/.default";
     fetchMock.mockResolvedValueOnce(jsonResponse({ access_token: "gov-token", token_type: "Bearer", expires_in: "3600" }));
 
     await main();
@@ -129,7 +128,10 @@ describe("exchange_otlp_azure_workload_identity", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it.each([["invalid JSON", "{not json"], ["non-array JSON", '{"url":"https://collector.example.com"}']])("fails closed when GH_AW_OTLP_ENDPOINTS is %s", async (_name, raw) => {
+  it.each([
+    ["invalid JSON", "{not json"],
+    ["non-array JSON", '{"url":"https://collector.example.com"}'],
+  ])("fails closed when GH_AW_OTLP_ENDPOINTS is %s", async (_name, raw) => {
     process.env.GH_AW_OTLP_ENDPOINTS = raw;
 
     await expect(main()).rejects.toThrow("cannot be validated");
@@ -149,7 +151,6 @@ describe("exchange_otlp_azure_workload_identity", () => {
   it.each([
     ["tenant", "GH_AW_OTLP_AZURE_TENANT_ID", "not-a-guid"],
     ["client", "GH_AW_OTLP_AZURE_CLIENT_ID", ""],
-    ["scope", "GH_AW_OTLP_AZURE_SCOPE", "https://monitor.azure.com"],
     ["cloud", "GH_AW_OTLP_AZURE_CLOUD", "germany"],
   ])("fails closed on an invalid %s without calling fetch", async (_name, key, value) => {
     process.env[key] = value;
@@ -178,6 +179,50 @@ describe("exchange_otlp_azure_workload_identity", () => {
     const error = await main().catch(e => e);
     expect(error.message).toBe("Azure workload identity token exchange request failed");
     expect(error.cause).toBeUndefined();
+  });
+
+  describe("through a proxy", () => {
+    /** @type {any} */
+    let spawnSync;
+
+    beforeEach(() => {
+      process.env.HTTPS_PROXY = "http://proxy.example:3128";
+      spawnSync = vi.spyOn(req("child_process"), "spawnSync");
+    });
+
+    afterEach(() => {
+      spawnSync.mockRestore();
+    });
+
+    it("sends the request with curl, keeping the assertion out of argv", async () => {
+      spawnSync.mockReturnValueOnce({ status: 0, stdout: Buffer.from('{"access_token":"proxied","token_type":"Bearer","expires_in":3600}\n200') });
+
+      await expect(main()).resolves.toBe("proxied");
+
+      expect(fetchMock).not.toHaveBeenCalled();
+      const [command, args, options] = spawnSync.mock.calls[0];
+      expect(command).toBe("curl");
+      expect(args[0]).toBe("--disable");
+      expect(args).toEqual(expect.arrayContaining(["--proto", "=https", "--data-binary", "@-"]));
+      expect(args).not.toContain("--location");
+      expect(args.at(-1)).toBe(`https://login.microsoftonline.com/${TENANT}/oauth2/v2.0/token`);
+      expect(args.join(" ")).not.toContain("github-oidc-token");
+      expect(new URLSearchParams(options.input).get("client_assertion")).toBe("github-oidc-token");
+    });
+
+    it("reports the HTTP status from curl", async () => {
+      spawnSync.mockReturnValueOnce({ status: 0, stdout: Buffer.from('{"error":"invalid_client"}\n401') });
+
+      await expect(main()).rejects.toThrow("failed with HTTP 401. Verify");
+      expect(mockCore.setOutput).not.toHaveBeenCalled();
+    });
+
+    it("does not surface curl failures that could echo request data", async () => {
+      spawnSync.mockReturnValueOnce({ status: 7, stdout: Buffer.from(""), stderr: Buffer.from("github-oidc-token") });
+
+      const error = await main().catch(e => e);
+      expect(error.message).toBe("Azure workload identity token exchange request failed");
+    });
   });
 
   it.each([

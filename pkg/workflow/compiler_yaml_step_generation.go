@@ -205,7 +205,6 @@ func (c *Compiler) generateOTLPOIDCMintStep(data *WorkflowData) []string { //nol
 		)
 		lines = append(lines, formatYAMLEnv("          ", "GH_AW_OTLP_AZURE_TENANT_ID", strings.TrimSpace(workloadIdentity.TenantID)))
 		lines = append(lines, formatYAMLEnv("          ", "GH_AW_OTLP_AZURE_CLIENT_ID", strings.TrimSpace(workloadIdentity.ClientID)))
-		lines = append(lines, formatYAMLEnv("          ", "GH_AW_OTLP_AZURE_SCOPE", otlpAzureScope(workloadIdentity)))
 		lines = append(lines, formatYAMLEnv("          ", "GH_AW_OTLP_AZURE_CLOUD", otlpAzureCloud(workloadIdentity)))
 		lines = append(lines,
 			"        with:\n",

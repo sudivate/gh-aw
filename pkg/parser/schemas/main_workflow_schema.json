@@ -14043,7 +14043,7 @@
                     "metrics-url": {
                       "type": "string",
                       "minLength": 1,
-                      "description": "Optional OTLP metrics URL for this endpoint, used instead of the endpoint URL for the metrics signal only. Use it when the backend ingests metrics on a different host or path, such as Azure Monitor (https://<dce>.<region>-1.metrics.ingest.monitor.azure.com/dataCollectionRules/<dcr-immutable-id>/streams/Custom-Metrics-<name>/otlp/v1/metrics). Uses the same headers and workload identity token. Static hostnames are added to the network firewall allowlist."
+                      "description": "Optional final OTLP metrics URL for this endpoint, used as-is (no /v1/metrics is appended) instead of the endpoint URL for the metrics signal only. Use it when the backend ingests metrics on a different host or path, such as Azure Monitor (https://<dce>.<region>-1.metrics.ingest.monitor.azure.com/dataCollectionRules/<dcr-immutable-id>/streams/Custom-Metrics-<name>/otlp/v1/metrics). Uses the same header values and workload identity token; header names are normalized for the metrics host. Static hostnames are added to the network firewall allowlist."
                     },
                     "headers": {
                       "oneOf": [
@@ -14078,7 +14078,7 @@
                       "metrics-url": {
                         "type": "string",
                         "minLength": 1,
-                        "description": "Optional OTLP metrics URL for this endpoint, used instead of the endpoint URL for the metrics signal only. Use it when the backend ingests metrics on a different host or path, such as Azure Monitor (https://<dce>.<region>-1.metrics.ingest.monitor.azure.com/dataCollectionRules/<dcr-immutable-id>/streams/Custom-Metrics-<name>/otlp/v1/metrics). Uses the same headers and workload identity token. Static hostnames are added to the network firewall allowlist."
+                        "description": "Optional final OTLP metrics URL for this endpoint, used as-is (no /v1/metrics is appended) instead of the endpoint URL for the metrics signal only. Use it when the backend ingests metrics on a different host or path, such as Azure Monitor (https://<dce>.<region>-1.metrics.ingest.monitor.azure.com/dataCollectionRules/<dcr-immutable-id>/streams/Custom-Metrics-<name>/otlp/v1/metrics). Uses the same header values and workload identity token; header names are normalized for the metrics host. Static hostnames are added to the network firewall allowlist."
                       },
                       "headers": {
                         "oneOf": [
@@ -14120,7 +14120,7 @@
             "metrics-endpoint": {
               "type": "string",
               "minLength": 1,
-              "description": "Optional OTLP metrics URL for the backward-compat string endpoint form, used instead of endpoint for the metrics signal only. Object and array endpoint entries use their own metrics-url. Use it when the backend ingests metrics on a different host, such as Azure Monitor. Static hostnames are added to the network firewall allowlist."
+              "description": "Optional final OTLP metrics URL for the backward-compat string endpoint form, used as-is (no /v1/metrics is appended) instead of endpoint for the metrics signal only. Object and array endpoint entries use their own metrics-url. Use it when the backend ingests metrics on a different host, such as Azure Monitor. Static hostnames are added to the network firewall allowlist."
             },
             "if-missing": {
               "type": "string",
@@ -14195,14 +14195,10 @@
                   "type": "string",
                   "description": "azure only: client ID (GUID) of the app registration or user-assigned managed identity holding the GitHub federated credential, or a GitHub Actions expression such as ${{ vars.AZURE_CLIENT_ID }}. The identity needs the Monitoring Metrics Publisher role on the data collection rule."
                 },
-                "azure-scope": {
-                  "type": "string",
-                  "description": "azure only: Entra resource scope for the access token. Must be the Azure Monitor scope of azure-cloud (default https://monitor.azure.com/.default; https://monitor.azure.us/.default for usgovernment; https://monitor.azure.cn/.default for china)."
-                },
                 "azure-cloud": {
                   "type": "string",
                   "enum": ["public", "usgovernment", "china"],
-                  "description": "azure only: Azure cloud whose Entra authority issues the token (default public)."
+                  "description": "azure only: Azure cloud whose Entra authority issues the token (default public). The token scope is always that cloud's Azure Monitor scope (https://monitor.azure.com/.default, https://monitor.azure.us/.default, or https://monitor.azure.cn/.default)."
                 }
               },
               "allOf": [

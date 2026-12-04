@@ -10,8 +10,10 @@
  * - GH_AW_OTLP_OIDC_TOKEN: the GitHub OIDC token minted for the federated credential audience
  * - GH_AW_OTLP_AZURE_TENANT_ID: Entra tenant ID (GUID)
  * - GH_AW_OTLP_AZURE_CLIENT_ID: app registration or user-assigned managed identity client ID (GUID)
- * - GH_AW_OTLP_AZURE_SCOPE: Azure Monitor scope for the cloud (default https://monitor.azure.com/.default for public)
- * - GH_AW_OTLP_AZURE_CLOUD: public (default), usgovernment, or china
+ * - GH_AW_OTLP_AZURE_CLOUD: public (default), usgovernment, or china; selects the
+ *   authority and the Azure Monitor scope (for example https://monitor.azure.com/.default)
+ * - HTTPS_PROXY / ALL_PROXY (optional): when set, the request is sent through curl,
+ *   which honors the proxy and NO_PROXY variables; Node fetch does not
  *
  * Sets the resulting access token as the step output "token" (masked) and the
  * absolute expiry in epoch seconds as "expires-at". Tokens, assertions and raw
@@ -20,6 +22,67 @@
 
 const AZURE_MONITOR_DOMAINS = Object.freeze({ public: "monitor.azure.com", usgovernment: "monitor.azure.us", china: "monitor.azure.cn" });
 const AZURE_HOST_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u;
+const TOKEN_REQUEST_TIMEOUT_SECONDS = 30;
+const MAX_TOKEN_RESPONSE_BYTES = 64 * 1024;
+
+function hasHTTPSProxyConfigured() {
+  return Boolean(process.env.HTTPS_PROXY || process.env.https_proxy || process.env.ALL_PROXY || process.env.all_proxy);
+}
+
+/**
+ * Posts the token request through curl so standard proxy variables apply.
+ * The body travels over stdin so the assertion never appears in argv, curl
+ * ignores any curlrc, never follows redirects, and only speaks https.
+ * @param {{ url: string, body: string | URLSearchParams }} request
+ * @returns {{ ok: boolean, status: number, statusText: string, json: () => Promise<any> }}
+ */
+function postTokenRequestViaCurl(request) {
+  const result = require("child_process").spawnSync(
+    "curl",
+    [
+      "--disable",
+      "--silent",
+      "--proto",
+      "=https",
+      "--max-time",
+      String(TOKEN_REQUEST_TIMEOUT_SECONDS),
+      "--max-filesize",
+      String(MAX_TOKEN_RESPONSE_BYTES),
+      "--write-out",
+      "\n%{http_code}",
+      "--request",
+      "POST",
+      "--header",
+      "content-type: application/x-www-form-urlencoded",
+      "--data-binary",
+      "@-",
+      request.url,
+    ],
+    {
+      input: String(request.body),
+      stdio: ["pipe", "pipe", "pipe"],
+      maxBuffer: MAX_TOKEN_RESPONSE_BYTES + 64,
+      timeout: (TOKEN_REQUEST_TIMEOUT_SECONDS + 5) * 1000,
+    }
+  );
+  // curl's stderr and Node's error can describe the request; never surface them.
+  if (result.error || result.status !== 0) {
+    throw new Error("curl token request failed");
+  }
+  const output = String(result.stdout || "");
+  const split = output.lastIndexOf("\n");
+  const status = Number(output.slice(split + 1).trim());
+  if (split < 0 || !Number.isInteger(status) || status < 100) {
+    throw new Error("curl returned no HTTP status");
+  }
+  const text = output.slice(0, split);
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    statusText: "",
+    json: async () => JSON.parse(text),
+  };
+}
 
 /** @param {string} host */
 function isLoopbackHost(host) {
@@ -105,11 +168,7 @@ async function main() {
   if (!domain) {
     throw new Error("Invalid Azure workload identity configuration. azure-cloud must be public, usgovernment, or china");
   }
-  const monitorScope = `https://${domain}/.default`;
-  const scope = (process.env.GH_AW_OTLP_AZURE_SCOPE || monitorScope).trim();
-  if (scope.toLowerCase() !== monitorScope) {
-    throw new Error(`Invalid Azure workload identity configuration. azure-scope must be ${monitorScope} for azure-cloud ${cloud}`);
-  }
+  const scope = `https://${domain}/.default`;
   assertEndpointsAcceptToken(domain);
 
   const request = entra.buildAzureEntraTokenRequest({
@@ -120,28 +179,28 @@ async function main() {
     assertion: oidcToken,
   });
   if (!request) {
-    throw new Error(
-      "Invalid Azure workload identity configuration. Verify observability.otlp.workload-identity.azure-tenant-id and azure-client-id are GUIDs, azure-scope ends with /.default, and azure-cloud is public, usgovernment, or china"
-    );
+    throw new Error("Invalid Azure workload identity configuration. Verify observability.otlp.workload-identity.azure-tenant-id and azure-client-id are GUIDs and azure-cloud is public, usgovernment, or china");
   }
 
   const started = Date.now();
   let response;
   try {
-    response = await fetch(request.url, {
-      method: "POST",
-      headers: { "content-type": "application/x-www-form-urlencoded" },
-      body: request.body,
-      redirect: "error",
-      signal: AbortSignal.timeout(30_000),
-    });
+    response = hasHTTPSProxyConfigured()
+      ? postTokenRequestViaCurl(request)
+      : await fetch(request.url, {
+          method: "POST",
+          headers: { "content-type": "application/x-www-form-urlencoded" },
+          body: request.body,
+          redirect: "error",
+          signal: AbortSignal.timeout(TOKEN_REQUEST_TIMEOUT_SECONDS * 1000),
+        });
   } catch {
     // Fetch diagnostics can echo request data; never chain them.
     throw new Error("Azure workload identity token exchange request failed");
   }
   if (!response.ok) {
     throw new Error(
-      `Azure workload identity token exchange failed with HTTP ${response.status} ${response.statusText}. Verify the federated credential on observability.otlp.workload-identity.azure-client-id trusts this repository's OIDC subject and audience`
+      `Azure workload identity token exchange failed with HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ""}. Verify the federated credential on observability.otlp.workload-identity.azure-client-id trusts this repository's OIDC subject and audience`
     );
   }
 

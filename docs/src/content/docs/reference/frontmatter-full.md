@@ -25404,12 +25404,13 @@ observability:
       # allowlist.
       url: "example-value"
 
-      # Optional OTLP metrics URL for this endpoint, used instead of the endpoint URL
-      # for the metrics signal only. Use it when the backend ingests metrics on a
-      # different host or path, such as Azure Monitor
+      # Optional final OTLP metrics URL for this endpoint, used as-is (no /v1/metrics is
+      # appended) instead of the endpoint URL for the metrics signal only. Use it when
+      # the backend ingests metrics on a different host or path, such as Azure Monitor
       # (https://<dce>.<region>-1.metrics.ingest.monitor.azure.com/dataCollectionRules/<dcr-immutable-id>/streams/Custom-Metrics-<name>/otlp/v1/metrics).
-      # Uses the same headers and workload identity token. Static hostnames are added to
-      # the network firewall allowlist.
+      # Uses the same header values and workload identity token; header names are
+      # normalized for the metrics host. Static hostnames are added to the network
+      # firewall allowlist.
       # (optional)
       metrics-url: "example-value"
 
@@ -25451,11 +25452,11 @@ observability:
     # variable.
     headers: "example-value"
 
-    # Optional OTLP metrics URL for the backward-compat string endpoint form, used
-    # instead of endpoint for the metrics signal only. Object and array endpoint
-    # entries use their own metrics-url. Use it when the backend ingests metrics on a
-    # different host, such as Azure Monitor. Static hostnames are added to the network
-    # firewall allowlist.
+    # Optional final OTLP metrics URL for the backward-compat string endpoint form,
+    # used as-is (no /v1/metrics is appended) instead of endpoint for the metrics
+    # signal only. Object and array endpoint entries use their own metrics-url. Use it
+    # when the backend ingests metrics on a different host, such as Azure Monitor.
+    # Static hostnames are added to the network firewall allowlist.
     # (optional)
     metrics-endpoint: "example-value"
 
@@ -25548,14 +25549,10 @@ observability:
       # (optional)
       azure-client-id: "example-value"
 
-      # azure only: Entra resource scope for the access token. Must be the Azure Monitor
-      # scope of azure-cloud (default https://monitor.azure.com/.default;
-      # https://monitor.azure.us/.default for usgovernment;
-      # https://monitor.azure.cn/.default for china).
-      # (optional)
-      azure-scope: "example-value"
-
       # azure only: Azure cloud whose Entra authority issues the token (default public).
+      # The token scope is always that cloud's Azure Monitor scope
+      # (https://monitor.azure.com/.default, https://monitor.azure.us/.default, or
+      # https://monitor.azure.cn/.default).
       # (optional)
       azure-cloud: "public"
 
