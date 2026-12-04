@@ -299,8 +299,22 @@ func isOTLPAzureMonitorURL(raw, cloud string) bool {
 		return isOTLPSecureTransportURL(raw)
 	}
 	domain, ok := otlpAzureMonitorDomains[cloud]
-	return ok && strings.EqualFold(u.Scheme, "https") && strings.HasSuffix(host, "."+domain)
+	if !ok || !strings.EqualFold(u.Scheme, "https") || !strings.HasSuffix(host, "."+domain) {
+		return false
+	}
+	// Match the runtime exchange: only the default https port and DNS-shaped labels.
+	if port := u.Port(); port != "" && port != "443" {
+		return false
+	}
+	for label := range strings.SplitSeq(host, ".") {
+		if !otlpAzureHostLabelPattern.MatchString(label) {
+			return false
+		}
+	}
+	return true
 }
+
+var otlpAzureHostLabelPattern = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
 
 // isOTLPAzureWorkloadIdentity reports whether workload identity targets Azure.
 func isOTLPAzureWorkloadIdentity(workloadIdentity *OTLPWorkloadIdentityConfig) bool {

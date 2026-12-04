@@ -1048,14 +1048,17 @@ function hasProxyConfigured(endpoint) {
  * @param {string} url
  * @param {Record<string, string>} headers
  * @param {string | Buffer} body
+ * @param {boolean} [followRedirects] - false when headers carry credentials that must not reach a redirect target
  * @returns {{ ok: boolean, status: number, statusText: string, responseBody: Buffer, contentType: string, diagnosticsUnavailable: boolean }}
  */
-function sendOTLPViaCurl(url, headers, body) {
+function sendOTLPViaCurl(url, headers, body, followRedirects = true) {
   /** @type {string[]} */
   const args = [
+    // --disable must come first: it stops a curlrc from re-enabling --location.
+    ...(followRedirects ? [] : ["--disable"]),
     "--silent",
     "--show-error",
-    "--location",
+    ...(followRedirects ? ["--location"] : []),
     "--suppress-connect-headers",
     "--dump-header",
     "-",
@@ -1475,19 +1478,30 @@ async function sendOTLPSpan(endpoint, payload, { maxRetries = 2, baseDelayMs = 1
     if (key.toLowerCase() === "content-type") delete extraHeaders[key];
   }
   const headers = { "Content-Type": protocol === "http/protobuf" ? "application/x-protobuf" : "application/json", ...extraHeaders };
+  // Configured headers usually carry credentials (Authorization, x-sentry-auth,
+  // vendor API keys). fetch and curl forward custom headers to redirect targets,
+  // so never follow redirects when any are present.
+  const followRedirects = Object.keys(extraHeaders).length === 0;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     if (attempt > 0) {
       await new Promise(resolve => setTimeout(resolve, baseDelayMs * 2 ** (attempt - 1)));
     }
     try {
       const response = hasProxyConfigured(endpoint)
-        ? sendOTLPViaCurl(url, headers, sanitizedBody)
+        ? sendOTLPViaCurl(url, headers, sanitizedBody, followRedirects)
         : await fetch(url, {
             method: "POST",
             headers,
             body: sanitizedBody,
+            redirect: followRedirects ? "follow" : "manual",
             signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
           });
+      if (!followRedirects && response.status >= 300 && response.status < 400) {
+        const reason = `redirect (HTTP ${response.status}) not followed because this endpoint has configured headers that may carry credentials; configure the final collector URL`;
+        console.warn(`OTLP export failed: ${reason}`);
+        recordOTLPExportError({ endpoint, status: response.status, reason });
+        return false;
+      }
       if (response.ok) {
         let diagnostic;
         try {

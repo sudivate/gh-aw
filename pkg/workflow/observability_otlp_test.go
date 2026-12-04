@@ -2532,6 +2532,7 @@ func TestValidateOTLPWorkloadIdentity(t *testing.T) {
 	const monitorURL = "https://dce.example.ingest.monitor.azure.com/dataCollectionRules/dcr-placeholder/streams/Microsoft-OTLP-Traces/otlp"
 	for name, endpoint := range map[string]any{
 		"monitor url and metrics url": map[string]any{"url": monitorURL, "metrics-url": "https://dce.example.metrics.ingest.monitor.azure.com/otlp"},
+		"explicit default port":       "https://dce.example.ingest.monitor.azure.com:443/otlp",
 		"loopback collector":          "http://localhost:4318",
 		"expression url":              "${{ vars.OTLP_URL }}",
 	} {
@@ -2540,16 +2541,19 @@ func TestValidateOTLPWorkloadIdentity(t *testing.T) {
 		})
 	}
 	for name, endpoint := range map[string]any{
-		"plain http":          "http://dce.example.ingest.monitor.azure.com/otlp",
-		"non-Monitor host":    "https://collector.example.com/v1/traces",
-		"lookalike host":      "https://monitor.azure.com.example.net/otlp",
-		"userinfo":            "https://user:pass@dce.example.ingest.monitor.azure.com/otlp",
-		"non-Monitor metrics": map[string]any{"url": monitorURL, "metrics-url": "https://metrics.example.com/v1/metrics"},
+		"plain http":           "http://dce.example.ingest.monitor.azure.com/otlp",
+		"non-Monitor host":     "https://collector.example.com/v1/traces",
+		"lookalike host":       "https://monitor.azure.com.example.net/otlp",
+		"userinfo":             "https://user:pass@dce.example.ingest.monitor.azure.com/otlp",
+		"non-Monitor metrics":  map[string]any{"url": monitorURL, "metrics-url": "https://metrics.example.com/v1/metrics"},
+		"non-default port":     "https://dce.example.ingest.monitor.azure.com:8443/otlp",
+		"malformed host label": "https://-dce.example.ingest.monitor.azure.com/otlp",
+		"empty host label":     "https://dce..ingest.monitor.azure.com/otlp",
 	} {
 		t.Run("azure rejects endpoint "+name, func(t *testing.T) {
 			err := validateOTLPWorkloadIdentity(newData(azureIdentity, map[string]any{"endpoint": endpoint}))
 			require.Error(t, err)
-			assert.Contains(t, err.Error(), "must be https:// Azure Monitor ingestion URLs ending in .monitor.azure.com")
+			assert.Contains(t, err.Error(), "must be https:// Azure Monitor ingestion URLs on the default port ending in .monitor.azure.com")
 		})
 	}
 }

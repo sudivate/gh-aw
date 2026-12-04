@@ -120,10 +120,19 @@ describe("exchange_otlp_azure_workload_identity", () => {
     ["userinfo", { url: "https://user:pass@dce.example.ingest.monitor.azure.com/otlp" }],
     ["other-cloud host", { url: "https://dce.example.ingest.monitor.azure.us/otlp" }],
     ["non-Monitor metrics URL", { url: "https://dce.example.ingest.monitor.azure.com/otlp", metrics_url: "https://metrics.example.com/v1/metrics" }],
+    ["non-default port", { url: "https://dce.example.ingest.monitor.azure.com:8443/otlp" }],
+    ["malformed host label", { url: "https://-dce.example.ingest.monitor.azure.com/otlp" }],
   ])("refuses to issue a token for an endpoint with %s", async (_name, entry) => {
     process.env.GH_AW_OTLP_ENDPOINTS = JSON.stringify([entry]);
 
     await expect(main()).rejects.toThrow("Refusing Azure workload identity token exchange");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each([["invalid JSON", "{not json"], ["non-array JSON", '{"url":"https://collector.example.com"}']])("fails closed when GH_AW_OTLP_ENDPOINTS is %s", async (_name, raw) => {
+    process.env.GH_AW_OTLP_ENDPOINTS = raw;
+
+    await expect(main()).rejects.toThrow("cannot be validated");
     expect(fetchMock).not.toHaveBeenCalled();
   });
   it("prefers the inlined helpers published on globalThis", async () => {

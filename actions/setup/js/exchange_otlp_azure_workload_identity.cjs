@@ -19,6 +19,7 @@
  */
 
 const AZURE_MONITOR_DOMAINS = Object.freeze({ public: "monitor.azure.com", usgovernment: "monitor.azure.us", china: "monitor.azure.cn" });
+const AZURE_HOST_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u;
 
 /** @param {string} host */
 function isLoopbackHost(host) {
@@ -42,7 +43,8 @@ function isAllowedTokenTarget(raw, domain) {
   if (url.username || url.password) return false;
   const host = url.hostname.toLowerCase();
   if (isLoopbackHost(host)) return url.protocol === "https:" || url.protocol === "http:";
-  return url.protocol === "https:" && host.endsWith(`.${domain}`);
+  // WHATWG URL drops the default :443, so any remaining port is non-standard.
+  return url.protocol === "https:" && url.port === "" && host.endsWith(`.${domain}`) && host.split(".").every(label => AZURE_HOST_LABEL.test(label));
 }
 
 /**
@@ -57,13 +59,20 @@ function assertEndpointsAcceptToken(domain) {
   try {
     parsed = JSON.parse(raw);
   } catch {
-    return;
+    parsed = undefined;
   }
-  if (!Array.isArray(parsed)) return;
-  for (const entry of parsed) {
+  // Fail closed: endpoints that cannot be inspected must not receive a token.
+  if (!Array.isArray(parsed)) {
+    throw new Error("Refusing Azure workload identity token exchange: GH_AW_OTLP_ENDPOINTS is not a JSON array of OTLP endpoints, so its destinations cannot be validated");
+  }
+  for (const [index, entry] of parsed.entries()) {
     if (!entry || typeof entry !== "object") continue;
-    if (!isAllowedTokenTarget(entry.url, domain) || !isAllowedTokenTarget(entry.metrics_url, domain)) {
-      throw new Error(`Refusing Azure workload identity token exchange: every OTLP url and metrics-url must be an https:// Azure Monitor ingestion URL ending in .${domain} (or a localhost collector)`);
+    for (const field of ["url", "metrics_url"]) {
+      if (!isAllowedTokenTarget(entry[field], domain)) {
+        throw new Error(
+          `Refusing Azure workload identity token exchange: OTLP endpoint ${index + 1} ${field.replace("_", "-")} must be an https:// Azure Monitor ingestion URL on the default port ending in .${domain} (or a localhost collector)`
+        );
+      }
     }
   }
 }

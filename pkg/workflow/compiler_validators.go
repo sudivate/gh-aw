@@ -1242,7 +1242,7 @@ func validateOTLPAzureWorkloadIdentity(workflowData *WorkflowData, workloadIdent
 			if target == "" || containsExpression(target) || isOTLPAzureMonitorURL(target, cloud) {
 				continue
 			}
-			return fmt.Errorf("observability.otlp endpoints receive the Azure workload identity token, so url and metrics-url must be https:// Azure Monitor ingestion URLs ending in .%s (or a localhost collector)", otlpAzureMonitorDomains[cloud])
+			return fmt.Errorf("observability.otlp endpoints receive the Azure workload identity token, so url and metrics-url must be https:// Azure Monitor ingestion URLs on the default port ending in .%s (or a localhost collector)", otlpAzureMonitorDomains[cloud])
 		}
 	}
 	return nil

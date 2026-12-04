@@ -946,6 +946,44 @@ describe("sendOTLPSpan", () => {
     expect(options.input).toBe(JSON.stringify({ resourceSpans: [] }));
   });
 
+  it("does not follow redirects when the endpoint has configured headers", async () => {
+    const mockFetch = vi.fn().mockResolvedValue({ ok: false, status: 307, statusText: "Temporary Redirect" });
+    vi.stubGlobal("fetch", mockFetch);
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const writeSpy = vi.spyOn(fs, "writeFileSync").mockImplementation(() => {});
+
+    await expect(sendOTLPSpan("https://sentry.example.com", {}, { headersOverride: "x-sentry-auth=Sentry sentry_key=secret", baseDelayMs: 1 })).resolves.toBe(false);
+
+    expect(mockFetch).toHaveBeenCalledOnce();
+    expect(mockFetch.mock.calls[0][1].redirect).toBe("manual");
+    expect(warnSpy.mock.calls[0][0]).toContain("redirect (HTTP 307) not followed");
+    writeSpy.mockRestore();
+    warnSpy.mockRestore();
+  });
+
+  it("follows redirects when the endpoint has no configured headers", async () => {
+    const mockFetch = vi.fn().mockResolvedValue({ ok: true, status: 200, statusText: "OK" });
+    vi.stubGlobal("fetch", mockFetch);
+
+    await expect(sendOTLPSpan("https://collector.example.com", {}, { headersOverride: "" })).resolves.toBe(true);
+    expect(mockFetch.mock.calls[0][1].redirect).toBe("follow");
+  });
+
+  it("disables curl redirects and curlrc when the endpoint has configured headers", async () => {
+    process.env.HTTPS_PROXY = "http://proxy.internal:3128";
+    spawnSyncSpy.mockReturnValue({ error: undefined, status: 0, stdout: "200", stderr: "" });
+
+    await sendOTLPSpan("https://collector.example.com", {}, { headersOverride: "Authorization=Bearer secret" });
+    const credentialed = spawnSyncSpy.mock.calls[0][1];
+    expect(credentialed[0]).toBe("--disable");
+    expect(credentialed).not.toContain("--location");
+
+    await sendOTLPSpan("https://collector.example.com", {}, { headersOverride: "" });
+    const anonymous = spawnSyncSpy.mock.calls[1][1];
+    expect(anonymous).toContain("--location");
+    expect(anonymous).not.toContain("--disable");
+  });
+
   it("warns (does not throw) when server returns non-2xx status on all retries", async () => {
     const mockFetch = vi.fn().mockResolvedValue({ ok: false, status: 400, statusText: "Bad Request" });
     vi.stubGlobal("fetch", mockFetch);

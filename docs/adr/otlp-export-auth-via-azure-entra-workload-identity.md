@@ -43,7 +43,7 @@ observability:
 - Azure requires `azure-tenant-id` and `azure-client-id`, and rejects `service-account`.
   - Literal values must be GUIDs. `${{ ... }}` expressions are accepted at compile time and validated at run time.
   - `azure-scope` must be the Azure Monitor scope of the configured cloud (`https://monitor.azure.com/.default`, `https://monitor.azure.us/.default` or `https://monitor.azure.cn/.default`), and defaults to it. This keeps the token, which later steps in the job can read from the exporter headers, limited to telemetry ingestion.
-  - Every endpoint `url` and `metrics-url` must be an `https://` Azure Monitor ingestion URL for the cloud (host ending in `.monitor.azure.com`, `.monitor.azure.us` or `.monitor.azure.cn`), or a loopback collector. URLs with user info are rejected. This applies to endpoints from imported workflows too, so an import cannot direct the token to another host.
+  - Every endpoint `url` and `metrics-url` must be an `https://` Azure Monitor ingestion URL for the cloud on the default port (host ending in `.monitor.azure.com`, `.monitor.azure.us` or `.monitor.azure.cn`, with DNS-shaped labels), or a loopback collector. URLs with user info are rejected. The compiler and the runtime exchange apply the same rule, and the exchange fails closed when `GH_AW_OTLP_ENDPOINTS` cannot be parsed. This applies to endpoints from imported workflows too, so an import cannot direct the token to another host.
   - The exchange step repeats the scope and endpoint checks at run time, before any network call, so values supplied through `${{ ... }}` expressions are held to the same rules.
   - `azure-cloud` must be one of the known authorities.
 - The existing mutual exclusion with `observability.otlp.github-app` is unchanged.
@@ -147,6 +147,7 @@ This is simpler to inline, but it creates two copies of security-sensitive valid
 - No secrets are stored. Trust is anchored in the federated credential's issuer (`https://token.actions.githubusercontent.com`), subject and audience. Users should use narrow subjects, such as a specific branch or environment, instead of broad wildcards.
 - Grant **Monitoring Metrics Publisher** only on the target DCR, not at subscription scope.
 - Tokens are masked, and requests do not follow redirects. The authority host is fixed per cloud and is never derived from user input.
+- OTLP exports do not follow redirects when the endpoint has configured headers (including the workload-identity token). Both `fetch` and `curl --location` forward custom headers such as `x-sentry-auth` to the redirect target. A 3xx response is reported as a non-retried export failure. `curl` also receives `--disable` so a `.curlrc` cannot re-enable redirects.
 
 ### Test Plan
 
