@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -310,6 +311,7 @@ func (c *Compiler) validateCoreToolConfiguration(workflowData *WorkflowData, mar
 		{logMessage: "Validating private-to-public-flows server IDs", validateFn: func() error { return validatePrivateToPublicFlowsServerIDs(workflowData) }},
 		{logMessage: "Validating WIF engine auth required fields", validateFn: func() error { return c.validateWIFEngineAuth(workflowData) }},
 		{logMessage: "Validating OTLP workload identity configuration", validateFn: func() error { return validateOTLPWorkloadIdentity(workflowData) }},
+		{logMessage: "Validating OTLP metrics URLs", validateFn: func() error { return validateOTLPMetricsURLs(workflowData) }},
 		{logMessage: "Validating default AI credits pricing values", validateFn: func() error { return validateDefaultAiCreditsPricing(workflowData) }},
 		{logMessage: "Validating enclaves configuration", validateFn: func() error { return validateEnclavesConfig(workflowData) }},
 		{logMessage: "Validating drive-memory runtime", validateFn: func() error { return validateDriveMemoryRuntime(workflowData) }},
@@ -1142,19 +1144,113 @@ func validateAzureWIFEngineAuth(workflowData *WorkflowData) error {
 	return nil
 }
 
+const otlpGoogleWorkloadIdentityExample = "\n\nobservability:\n  otlp:\n    workload-identity:\n      provider: google\n      audience: my-audience"
+
+const otlpAzureWorkloadIdentityExample = "\n\nobservability:\n  otlp:\n    workload-identity:\n      provider: azure\n      azure-tenant-id: ${{ vars.AZURE_TENANT_ID }}\n      azure-client-id: ${{ vars.AZURE_CLIENT_ID }}"
+
+const otlpAzureEndpointExample = "\n\nobservability:\n  otlp:\n    endpoint:\n      url: https://<dce>.<region>-1.ingest.monitor.azure.com/dataCollectionRules/<dcr-immutable-id>/streams/Microsoft-OTLP-Traces/otlp\n      metrics-url: https://<dce>.<region>-1.metrics.ingest.monitor.azure.com/dataCollectionRules/<dcr-immutable-id>/streams/Microsoft-OTLP-Metrics/otlp/v1/metrics"
+
+var otlpAzureGUIDPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$`)
+
+// otlpSafeHost returns only the host of raw for error messages, because full OTLP
+// URLs can carry credentials in userinfo, paths or query strings.
+func otlpSafeHost(raw string) string {
+	if u, err := url.Parse(strings.TrimSpace(raw)); err == nil && u.Hostname() != "" {
+		return u.Hostname()
+	}
+	return "unparseable URL"
+}
+
+// validateOTLPMetricsURLs requires static metrics URLs to use https, or http to a
+// loopback collector, because they receive the same credentials as the endpoint URL.
+func validateOTLPMetricsURLs(workflowData *WorkflowData) error {
+	entries, _ := resolveOTLPEndpointEntries(workflowData)
+	for i, entry := range entries {
+		metricsURL := strings.TrimSpace(entry.MetricsURL)
+		if metricsURL == "" || containsExpression(metricsURL) || isOTLPSecureTransportURL(metricsURL) {
+			continue
+		}
+		return fmt.Errorf("observability.otlp endpoint %d metrics-url (host %q) must use https:// (http:// is only allowed for localhost collectors). Example:\n\nobservability:\n  otlp:\n    endpoint:\n      url: https://collector.example.com/v1/traces\n      metrics-url: https://metrics.example.com/v1/metrics", i+1, otlpSafeHost(metricsURL))
+	}
+	return nil
+}
+
 func validateOTLPWorkloadIdentity(workflowData *WorkflowData) error {
 	workloadIdentity := getOTLPWorkloadIdentity(workflowData.ParsedFrontmatter, workflowData.RawFrontmatter)
 	if workloadIdentity == nil {
 		return nil
 	}
-	if !strings.EqualFold(strings.TrimSpace(workloadIdentity.Provider), "google") {
-		return errors.New("observability.otlp.workload-identity.provider must be google. Example:\n\nobservability:\n  otlp:\n    workload-identity:\n      provider: google\n      audience: my-audience")
-	}
-	if strings.TrimSpace(workloadIdentity.Audience) == "" {
-		return errors.New("observability.otlp.workload-identity.audience is required. Example:\n\nobservability:\n  otlp:\n    workload-identity:\n      provider: google\n      audience: my-audience")
+	var example string
+	switch strings.ToLower(strings.TrimSpace(workloadIdentity.Provider)) {
+	case "google":
+		example = otlpGoogleWorkloadIdentityExample
+		if err := validateOTLPGoogleWorkloadIdentity(workloadIdentity); err != nil {
+			return err
+		}
+	case "azure":
+		example = otlpAzureWorkloadIdentityExample
+		if err := validateOTLPAzureWorkloadIdentity(workflowData, workloadIdentity); err != nil {
+			return err
+		}
+	default:
+		return errors.New("observability.otlp.workload-identity.provider must be google or azure. Example:" + otlpAzureWorkloadIdentityExample)
 	}
 	if getOTLPGitHubAppTokenConfig(workflowData.RawFrontmatter) != nil {
-		return errors.New("observability.otlp.workload-identity cannot be combined with GitHub App credentials; use one authentication method only. Example:\n\nobservability:\n  otlp:\n    workload-identity:\n      provider: google\n      audience: my-audience")
+		return errors.New("observability.otlp.workload-identity cannot be combined with GitHub App credentials; use one authentication method only. Example:" + example)
+	}
+	return nil
+}
+
+func validateOTLPGoogleWorkloadIdentity(workloadIdentity *OTLPWorkloadIdentityConfig) error {
+	if strings.TrimSpace(workloadIdentity.Audience) == "" {
+		return errors.New("observability.otlp.workload-identity.audience is required. Example:" + otlpGoogleWorkloadIdentityExample)
+	}
+	var azureOnly []string
+	for name, value := range map[string]string{"azure-tenant-id": workloadIdentity.TenantID, "azure-client-id": workloadIdentity.ClientID, "azure-cloud": workloadIdentity.Cloud} {
+		if strings.TrimSpace(value) != "" {
+			azureOnly = append(azureOnly, name)
+		}
+	}
+	if len(azureOnly) > 0 {
+		slices.Sort(azureOnly)
+		return fmt.Errorf("observability.otlp.workload-identity fields %s are only supported with provider: azure", strings.Join(azureOnly, ", "))
+	}
+	return nil
+}
+
+func validateOTLPAzureWorkloadIdentity(workflowData *WorkflowData, workloadIdentity *OTLPWorkloadIdentityConfig) error {
+	var missing []string
+	if strings.TrimSpace(workloadIdentity.TenantID) == "" {
+		missing = append(missing, "azure-tenant-id")
+	}
+	if strings.TrimSpace(workloadIdentity.ClientID) == "" {
+		missing = append(missing, "azure-client-id")
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("observability.otlp.workload-identity with provider: azure requires %s. Example:%s", strings.Join(missing, ", "), otlpAzureWorkloadIdentityExample)
+	}
+	if strings.TrimSpace(workloadIdentity.ServiceAccount) != "" {
+		return errors.New("observability.otlp.workload-identity.service-account is only supported with provider: google; Azure uses azure-client-id for the federated identity")
+	}
+	for _, field := range []struct{ name, value string }{{"azure-tenant-id", workloadIdentity.TenantID}, {"azure-client-id", workloadIdentity.ClientID}} {
+		name, trimmed := field.name, strings.TrimSpace(field.value)
+		if !containsExpression(trimmed) && !otlpAzureGUIDPattern.MatchString(trimmed) {
+			return fmt.Errorf("observability.otlp.workload-identity.%s must be a GUID or a GitHub Actions expression such as ${{ vars.AZURE_%s }}", name, strings.ToUpper(strings.ReplaceAll(name, "-", "_")))
+		}
+	}
+	cloud := otlpAzureCloud(workloadIdentity)
+	if _, ok := otlpAzureAuthorityHosts[cloud]; !ok {
+		return errors.New("observability.otlp.workload-identity.azure-cloud must be public, usgovernment, or china")
+	}
+	entries, _ := resolveOTLPEndpointEntries(workflowData)
+	for i, entry := range entries {
+		for _, target := range []struct{ field, value string }{{"url", entry.URL}, {"metrics-url", entry.MetricsURL}} {
+			value := strings.TrimSpace(target.value)
+			if value == "" || containsExpression(value) || isOTLPAzureMonitorURL(value, cloud) {
+				continue
+			}
+			return fmt.Errorf("observability.otlp endpoint %d %s (host %q) receives the Azure workload identity token, so it must be an https:// Azure Monitor ingestion URL on the default port ending in .%s (or a localhost collector). Example:%s", i+1, target.field, otlpSafeHost(value), otlpAzureMonitorDomains[cloud], otlpAzureEndpointExample)
+		}
 	}
 	return nil
 }

@@ -946,6 +946,44 @@ describe("sendOTLPSpan", () => {
     expect(options.input).toBe(JSON.stringify({ resourceSpans: [] }));
   });
 
+  it("does not follow redirects when the endpoint has configured headers", async () => {
+    const mockFetch = vi.fn().mockResolvedValue({ ok: false, status: 307, statusText: "Temporary Redirect" });
+    vi.stubGlobal("fetch", mockFetch);
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const writeSpy = vi.spyOn(fs, "writeFileSync").mockImplementation(() => {});
+
+    await expect(sendOTLPSpan("https://sentry.example.com", {}, { headersOverride: "x-sentry-auth=Sentry sentry_key=secret", baseDelayMs: 1 })).resolves.toBe(false);
+
+    expect(mockFetch).toHaveBeenCalledOnce();
+    expect(mockFetch.mock.calls[0][1].redirect).toBe("manual");
+    expect(warnSpy.mock.calls[0][0]).toContain("redirect (HTTP 307) not followed");
+    writeSpy.mockRestore();
+    warnSpy.mockRestore();
+  });
+
+  it("follows redirects when the endpoint has no configured headers", async () => {
+    const mockFetch = vi.fn().mockResolvedValue({ ok: true, status: 200, statusText: "OK" });
+    vi.stubGlobal("fetch", mockFetch);
+
+    await expect(sendOTLPSpan("https://collector.example.com", {}, { headersOverride: "" })).resolves.toBe(true);
+    expect(mockFetch.mock.calls[0][1].redirect).toBe("follow");
+  });
+
+  it("disables curl redirects and curlrc when the endpoint has configured headers", async () => {
+    process.env.HTTPS_PROXY = "http://proxy.internal:3128";
+    spawnSyncSpy.mockReturnValue({ error: undefined, status: 0, stdout: "200", stderr: "" });
+
+    await sendOTLPSpan("https://collector.example.com", {}, { headersOverride: "Authorization=Bearer secret" });
+    const credentialed = spawnSyncSpy.mock.calls[0][1];
+    expect(credentialed[0]).toBe("--disable");
+    expect(credentialed).not.toContain("--location");
+
+    await sendOTLPSpan("https://collector.example.com", {}, { headersOverride: "" });
+    const anonymous = spawnSyncSpy.mock.calls[1][1];
+    expect(anonymous).toContain("--location");
+    expect(anonymous).not.toContain("--disable");
+  });
+
   it("warns (does not throw) when server returns non-2xx status on all retries", async () => {
     const mockFetch = vi.fn().mockResolvedValue({ ok: false, status: 400, statusText: "Bad Request" });
     vi.stubGlobal("fetch", mockFetch);
@@ -8245,6 +8283,31 @@ describe("parseOTLPEndpoints", () => {
     expect(result).toEqual([{ url: "https://primary.example.com:4317", headers: "Authorization=Bearer tok1" }, { url: "https://secondary.example.com:4317" }]);
   });
 
+  it("keeps a non-empty metrics_url and drops a blank one", () => {
+    process.env.GH_AW_OTLP_ENDPOINTS = JSON.stringify([
+      { url: "https://a.example.com", metrics_url: "https://metrics.example.com/v1/metrics" },
+      { url: "https://b.example.com", metrics_url: "  " },
+    ]);
+    expect(parseOTLPEndpoints()).toEqual([{ url: "https://a.example.com", metrics_url: "https://metrics.example.com/v1/metrics" }, { url: "https://b.example.com" }]);
+  });
+
+  it("keeps metrics_headers only alongside a metrics_url", () => {
+    process.env.GH_AW_OTLP_ENDPOINTS = JSON.stringify([
+      { url: "https://a.example.com", headers: "x-sentry-auth=t", metrics_url: "https://metrics.example.com/v1/metrics", metrics_headers: "Authorization=t" },
+      { url: "https://b.example.com", metrics_headers: "Authorization=t" },
+    ]);
+    expect(parseOTLPEndpoints()).toEqual([{ url: "https://a.example.com", headers: "x-sentry-auth=t", metrics_url: "https://metrics.example.com/v1/metrics", metrics_headers: "Authorization=t" }, { url: "https://b.example.com" }]);
+  });
+
+  it("drops a metrics_url that would send credentials over insecure transport", () => {
+    process.env.GH_AW_OTLP_ENDPOINTS = JSON.stringify([
+      { url: "https://a.example.com", metrics_url: "http://metrics.example.com/v1/metrics" },
+      { url: "https://b.example.com", metrics_url: "not a url" },
+      { url: "http://localhost:4318", metrics_url: "http://localhost:4318/v1/metrics" },
+    ]);
+    expect(parseOTLPEndpoints()).toEqual([{ url: "https://a.example.com" }, { url: "https://b.example.com" }, { url: "http://localhost:4318", metrics_url: "http://localhost:4318/v1/metrics" }]);
+  });
+
   it("filters out entries with empty url from GH_AW_OTLP_ENDPOINTS", () => {
     process.env.GH_AW_OTLP_ENDPOINTS = JSON.stringify([{ url: "" }, { url: "https://valid.example.com:4317" }]);
     const result = parseOTLPEndpoints();
@@ -8390,6 +8453,49 @@ describe("sendOTLPToAllEndpoints", () => {
     vi.stubGlobal("fetch", mockFetch);
 
     await expect(sendOTLPToAllEndpoints([{ url: "https://failed.example" }, { url: "https://healthy.example" }], { resourceSpans: [] }, { skipJSONL: true, maxRetries: 0 })).resolves.toEqual([false, true]);
+  });
+
+  it("routes metrics to an endpoint's metrics_url and keeps other signals on url", async () => {
+    vi.stubEnv("GH_AW_OTEL_METRICS", "true");
+    const mockFetch = vi.fn().mockResolvedValue({ ok: true, status: 200, statusText: "OK" });
+    vi.stubGlobal("fetch", mockFetch);
+    const endpoints = [
+      {
+        url: "https://logs.example.com/dcr-test/streams/Microsoft-OTLP-Traces/otlp/v1/traces",
+        metrics_url: "https://metrics.example.com/dcr-test/streams/Custom-Metrics-Otel/otlp/v1/metrics",
+        headers: "Authorization=Bearer t",
+      },
+    ];
+
+    await sendOTLPToAllEndpoints(endpoints, { resourceMetrics: [] }, { skipJSONL: true, signal: "metrics" });
+    await sendOTLPToAllEndpoints(endpoints, { resourceLogs: [] }, { skipJSONL: true, signal: "logs" });
+
+    expect(mockFetch.mock.calls.map(c => c[0])).toEqual(["https://metrics.example.com/dcr-test/streams/Custom-Metrics-Otel/otlp/v1/metrics", "https://logs.example.com/dcr-test/streams/Microsoft-OTLP-Logs/otlp/v1/logs"]);
+    expect(mockFetch.mock.calls[0][1].headers.Authorization).toBe("Bearer t");
+  });
+
+  it("uses metrics_url verbatim as the final URL and sends metrics_headers to it", async () => {
+    vi.stubEnv("GH_AW_OTEL_METRICS", "true");
+    const mockFetch = vi.fn().mockResolvedValue({ ok: true, status: 200, statusText: "OK" });
+    vi.stubGlobal("fetch", mockFetch);
+    const endpoints = [
+      {
+        url: "https://o1.ingest.sentry.io/api/1/otlp",
+        metrics_url: "https://dce.example.metrics.ingest.monitor.azure.com/dataCollectionRules/dcr-placeholder/streams/Microsoft-OTLP-Traces/otlp/custom-ingest",
+        headers: "x-sentry-auth=sentry t",
+        metrics_headers: "Authorization=Bearer t",
+      },
+    ];
+
+    await sendOTLPToAllEndpoints(endpoints, { resourceMetrics: [] }, { skipJSONL: true, signal: "metrics" });
+    await sendOTLPToAllEndpoints(endpoints, { resourceLogs: [] }, { skipJSONL: true, signal: "logs" });
+
+    expect(mockFetch.mock.calls[0][0]).toBe("https://dce.example.metrics.ingest.monitor.azure.com/dataCollectionRules/dcr-placeholder/streams/Microsoft-OTLP-Traces/otlp/custom-ingest");
+    expect(mockFetch.mock.calls[0][1].headers).toMatchObject({ Authorization: "Bearer t" });
+    expect(mockFetch.mock.calls[0][1].headers["x-sentry-auth"]).toBeUndefined();
+    expect(mockFetch.mock.calls[1][0]).toBe("https://o1.ingest.sentry.io/api/1/otlp/v1/logs");
+    expect(mockFetch.mock.calls[1][1].headers).toMatchObject({ "x-sentry-auth": "sentry t" });
+    expect(mockFetch.mock.calls[1][1].headers.Authorization).toBeUndefined();
   });
 
   it("routes Azure metrics to the metrics stream", async () => {

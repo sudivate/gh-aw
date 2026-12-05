@@ -123,3 +123,22 @@ func TestMergeObservabilityConfigsIncludesResourceAttributes(t *testing.T) {
 		"second.only": "two",
 	}, otlp["resource-attributes"])
 }
+
+func TestMergeObservabilityConfigsKeepsMetricsURLs(t *testing.T) {
+	configs := []string{
+		`{"otlp":{"endpoint":"https://logs.example.com/v1/traces","metrics-endpoint":"https://metrics.example.com/v1/metrics"}}`,
+		`{"otlp":{"endpoint":{"url":"https://b.example.com","metrics-url":"https://b-metrics.example.com"}}}`,
+		`{"otlp":{"endpoint":[{"url":"https://c.example.com","metrics-url":"https://c-metrics.example.com"}]}}`,
+	}
+
+	merged := mergeObservabilityConfigs(configs)
+	require.NotEmpty(t, merged)
+
+	var result map[string]any
+	require.NoError(t, json.Unmarshal([]byte(merged), &result))
+	endpoints := result["otlp"].(map[string]any)["endpoint"].([]any)
+	require.Len(t, endpoints, 3)
+	assert.Equal(t, "https://metrics.example.com/v1/metrics", endpoints[0].(map[string]any)["metrics-url"])
+	assert.Equal(t, "https://b-metrics.example.com", endpoints[1].(map[string]any)["metrics-url"])
+	assert.Equal(t, "https://c-metrics.example.com", endpoints[2].(map[string]any)["metrics-url"])
+}

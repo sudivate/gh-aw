@@ -14040,6 +14040,11 @@
                       "type": "string",
                       "description": "OTLP collector endpoint URL (e.g. 'https://traces.example.com:4317'). Supports GitHub Actions expressions such as ${{ secrets.OTLP_ENDPOINT }}. When a static URL is provided, its hostname is automatically added to the network firewall allowlist."
                     },
+                    "metrics-url": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "Optional final OTLP metrics URL for this endpoint, used as-is (no /v1/metrics is appended) instead of the endpoint URL for the metrics signal only. Use it when the backend ingests metrics on a different host or path, such as Azure Monitor (https://<dce>.<region>-1.metrics.ingest.monitor.azure.com/dataCollectionRules/<dcr-immutable-id>/streams/Custom-Metrics-<name>/otlp/v1/metrics). Uses the same header values and workload identity token; header names are normalized for the metrics host. Static hostnames are added to the network firewall allowlist."
+                    },
                     "headers": {
                       "oneOf": [
                         {
@@ -14069,6 +14074,11 @@
                       "url": {
                         "type": "string",
                         "description": "OTLP collector endpoint URL (e.g. 'https://traces.example.com:4317'). Supports GitHub Actions expressions such as ${{ secrets.OTLP_ENDPOINT }}. When a static URL is provided, its hostname is automatically added to the network firewall allowlist."
+                      },
+                      "metrics-url": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Optional final OTLP metrics URL for this endpoint, used as-is (no /v1/metrics is appended) instead of the endpoint URL for the metrics signal only. Use it when the backend ingests metrics on a different host or path, such as Azure Monitor (https://<dce>.<region>-1.metrics.ingest.monitor.azure.com/dataCollectionRules/<dcr-immutable-id>/streams/Custom-Metrics-<name>/otlp/v1/metrics). Uses the same header values and workload identity token; header names are normalized for the metrics host. Static hostnames are added to the network firewall allowlist."
                       },
                       "headers": {
                         "oneOf": [
@@ -14106,6 +14116,11 @@
                   "description": "Deprecated: use the map form instead. Comma-separated list of key=value HTTP headers to include with every OTLP export request (e.g. 'Authorization=Bearer <token>'). Supports GitHub Actions expressions such as ${{ secrets.OTLP_HEADERS }}. Injected as the OTEL_EXPORTER_OTLP_HEADERS environment variable."
                 }
               ]
+            },
+            "metrics-endpoint": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Optional final OTLP metrics URL for the backward-compat string endpoint form, used as-is (no /v1/metrics is appended) instead of endpoint for the metrics signal only. Object and array endpoint entries use their own metrics-url. Use it when the backend ingests metrics on a different host, such as Azure Monitor. Static hostnames are added to the network firewall allowlist."
             },
             "if-missing": {
               "type": "string",
@@ -14156,23 +14171,46 @@
             },
             "workload-identity": {
               "type": "object",
-              "description": "Exchange a GitHub Actions OIDC token for a cloud access token before OTLP export. Google Workload Identity Federation is currently supported.",
-              "required": ["provider", "audience"],
+              "description": "Exchange a GitHub Actions OIDC token for a cloud access token before OTLP export. Supported providers: google (Workload Identity Federation) and azure (Microsoft Entra ID workload identity federation for Azure Monitor OTLP ingestion).",
+              "required": ["provider"],
               "properties": {
                 "provider": {
                   "type": "string",
-                  "enum": ["google"],
+                  "enum": ["google", "azure"],
                   "description": "Cloud workload identity provider."
                 },
                 "audience": {
                   "type": "string",
-                  "description": "Google Workload Identity Provider resource name (e.g. projects/PROJECT_NUMBER/locations/global/workloadIdentityPools/POOL/providers/PROVIDER). The GitHub OIDC audience (https://iam.googleapis.com/...) and Google STS audience (//iam.googleapis.com/...) are derived from it; either fully-qualified form is also accepted."
+                  "description": "google: Workload Identity Provider resource name (e.g. projects/PROJECT_NUMBER/locations/global/workloadIdentityPools/POOL/providers/PROVIDER); the GitHub OIDC audience (https://iam.googleapis.com/...) and Google STS audience (//iam.googleapis.com/...) are derived from it, and either fully-qualified form is also accepted. azure: optional GitHub OIDC audience matching the Entra federated credential (default api://AzureADTokenExchange)."
                 },
                 "service-account": {
                   "type": "string",
-                  "description": "Optional Google service account email to impersonate after STS token exchange."
+                  "description": "google only: optional Google service account email to impersonate after STS token exchange."
+                },
+                "azure-tenant-id": {
+                  "type": "string",
+                  "description": "azure only: Microsoft Entra tenant ID (GUID) or a GitHub Actions expression such as ${{ vars.AZURE_TENANT_ID }}."
+                },
+                "azure-client-id": {
+                  "type": "string",
+                  "description": "azure only: client ID (GUID) of the app registration or user-assigned managed identity holding the GitHub federated credential, or a GitHub Actions expression such as ${{ vars.AZURE_CLIENT_ID }}. The identity needs the Monitoring Metrics Publisher role on the data collection rule."
+                },
+                "azure-cloud": {
+                  "type": "string",
+                  "enum": ["public", "usgovernment", "china"],
+                  "description": "azure only: Azure cloud whose Entra authority issues the token (default public). The token scope is always that cloud's Azure Monitor scope (https://monitor.azure.com/.default, https://monitor.azure.us/.default, or https://monitor.azure.cn/.default)."
                 }
               },
+              "allOf": [
+                {
+                  "if": { "properties": { "provider": { "const": "google" } } },
+                  "then": { "required": ["audience"] }
+                },
+                {
+                  "if": { "properties": { "provider": { "const": "azure" } } },
+                  "then": { "required": ["azure-tenant-id", "azure-client-id"] }
+                }
+              ],
               "additionalProperties": false
             }
           },

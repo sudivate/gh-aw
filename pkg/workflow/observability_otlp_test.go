@@ -1808,6 +1808,36 @@ func TestInjectOTLPConfig_MultipleEndpoints(t *testing.T) {
 		)
 	})
 
+	t.Run("encodes metrics URLs and allowlists their hosts", func(t *testing.T) {
+		wd := &WorkflowData{
+			RawFrontmatter: map[string]any{
+				"observability": map[string]any{
+					"otlp": map[string]any{
+						"endpoint":         "https://logs.example.com/v1/traces",
+						"metrics-endpoint": "https://metrics.example.com/v1/metrics",
+					},
+				},
+			},
+		}
+		c.injectOTLPConfig(wd)
+
+		assert.Contains(t, wd.Env, `"metrics_url":"https://metrics.example.com/v1/metrics"`, "string-form metrics-endpoint should be encoded")
+		require.NotNil(t, wd.NetworkPermissions, "NetworkPermissions should be created")
+		assert.Contains(t, wd.NetworkPermissions.Allowed, "metrics.example.com", "metrics host should be allowlisted")
+
+		entries := collectAllOTLPEndpoints(map[string]any{
+			"observability": map[string]any{
+				"otlp": map[string]any{
+					"endpoint": []any{
+						map[string]any{"url": "https://a.example.com", "metrics-url": "https://ma.example.com"},
+						map[string]any{"url": "https://b.example.com"},
+					},
+				},
+			},
+		})
+		assert.Equal(t, []otlpEndpointEntry{{URL: "https://a.example.com", MetricsURL: "https://ma.example.com"}, {URL: "https://b.example.com"}}, entries, "array entries should carry their own metrics-url")
+	})
+
 	t.Run("adds all static endpoint domains to firewall allowlist", func(t *testing.T) {
 		wd := &WorkflowData{
 			RawFrontmatter: map[string]any{
@@ -2428,7 +2458,7 @@ func TestValidateOTLPWorkloadIdentity(t *testing.T) {
 			"audience": "some-audience",
 		}, nil))
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "provider must be google")
+		assert.Contains(t, err.Error(), "provider must be google or azure")
 	})
 
 	t.Run("missing audience is rejected", func(t *testing.T) {
@@ -2452,4 +2482,136 @@ func TestValidateOTLPWorkloadIdentity(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "cannot be combined")
 	})
+
+	const tenantID = "00000000-0000-0000-0000-000000000001"
+	const clientID = "00000000-0000-0000-0000-000000000002"
+
+	t.Run("azure configuration is valid with literal GUIDs and defaults", func(t *testing.T) {
+		assert.NoError(t, validateOTLPWorkloadIdentity(newData(map[string]any{
+			"provider":        "azure",
+			"azure-tenant-id": tenantID,
+			"azure-client-id": clientID,
+		}, nil)))
+	})
+
+	t.Run("azure configuration accepts expressions and explicit options", func(t *testing.T) {
+		assert.NoError(t, validateOTLPWorkloadIdentity(newData(map[string]any{
+			"provider":        "azure",
+			"azure-tenant-id": "${{ vars.AZURE_TENANT_ID }}",
+			"azure-client-id": "${{ vars.AZURE_CLIENT_ID }}",
+			"audience":        "api://AzureADTokenExchange",
+			"azure-cloud":     "usgovernment",
+		}, nil)))
+	})
+
+	azureErrors := []struct {
+		name     string
+		identity map[string]any
+		want     string
+	}{
+		{"missing tenant and client", map[string]any{"provider": "azure"}, "requires azure-tenant-id, azure-client-id"},
+		{"invalid tenant", map[string]any{"provider": "azure", "azure-tenant-id": "contoso", "azure-client-id": clientID}, "azure-tenant-id must be a GUID"},
+		{"invalid client", map[string]any{"provider": "azure", "azure-tenant-id": tenantID, "azure-client-id": "not-a-guid"}, "azure-client-id must be a GUID"},
+		{"invalid cloud", map[string]any{"provider": "azure", "azure-tenant-id": tenantID, "azure-client-id": clientID, "azure-cloud": "germany"}, "azure-cloud must be public, usgovernment, or china"},
+		{"service account", map[string]any{"provider": "azure", "azure-tenant-id": tenantID, "azure-client-id": clientID, "service-account": "sa@example.iam.gserviceaccount.com"}, "service-account is only supported with provider: google"},
+		{"google with azure fields", map[string]any{"provider": "google", "audience": "projects/1/locations/global/workloadIdentityPools/p/providers/gh", "azure-tenant-id": tenantID, "azure-cloud": "public"}, "fields azure-cloud, azure-tenant-id are only supported with provider: azure"},
+	}
+	for _, tt := range azureErrors {
+		t.Run("rejects "+tt.name, func(t *testing.T) {
+			err := validateOTLPWorkloadIdentity(newData(tt.identity, nil))
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tt.want)
+		})
+	}
+
+	azureIdentity := map[string]any{"provider": "azure", "azure-tenant-id": tenantID, "azure-client-id": clientID}
+	const monitorURL = "https://dce.example.ingest.monitor.azure.com/dataCollectionRules/dcr-placeholder/streams/Microsoft-OTLP-Traces/otlp"
+	for name, endpoint := range map[string]any{
+		"monitor url and metrics url": map[string]any{"url": monitorURL, "metrics-url": "https://dce.example.metrics.ingest.monitor.azure.com/otlp/v1/metrics"},
+		"explicit default port":       "https://dce.example.ingest.monitor.azure.com:443/otlp",
+		"loopback collector":          "http://localhost:4318",
+		"expression url":              "${{ vars.OTLP_URL }}",
+	} {
+		t.Run("azure accepts endpoint "+name, func(t *testing.T) {
+			assert.NoError(t, validateOTLPWorkloadIdentity(newData(azureIdentity, map[string]any{"endpoint": endpoint})))
+		})
+	}
+	for name, endpoint := range map[string]any{
+		"plain http":           "http://dce.example.ingest.monitor.azure.com/otlp",
+		"non-Monitor host":     "https://collector.example.com/v1/traces",
+		"lookalike host":       "https://monitor.azure.com.example.net/otlp",
+		"userinfo":             "https://user:pass@dce.example.ingest.monitor.azure.com/otlp",
+		"non-Monitor metrics":  map[string]any{"url": monitorURL, "metrics-url": "https://metrics.example.com/v1/metrics"},
+		"non-default port":     "https://dce.example.ingest.monitor.azure.com:8443/otlp",
+		"malformed host label": "https://-dce.example.ingest.monitor.azure.com/otlp",
+		"empty host label":     "https://dce..ingest.monitor.azure.com/otlp",
+	} {
+		t.Run("azure rejects endpoint "+name, func(t *testing.T) {
+			err := validateOTLPWorkloadIdentity(newData(azureIdentity, map[string]any{"endpoint": endpoint}))
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "must be an https:// Azure Monitor ingestion URL on the default port ending in .monitor.azure.com")
+			assert.Contains(t, err.Error(), "Example:")
+		})
+	}
+	t.Run("azure endpoint error names the field and host without echoing the URL", func(t *testing.T) {
+		err := validateOTLPWorkloadIdentity(newData(azureIdentity, map[string]any{"endpoint": []any{
+			map[string]any{"url": monitorURL},
+			map[string]any{"url": monitorURL, "metrics-url": "https://metrics.example.com/private/path?sig=secret-value"},
+		}}))
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "endpoint 2 metrics-url (host \"metrics.example.com\")")
+		assert.NotContains(t, err.Error(), "secret-value")
+		assert.NotContains(t, err.Error(), "/private/path")
+	})
+}
+
+// TestValidateOTLPMetricsURLs verifies metrics URLs cannot send credentials over plain http.
+func TestValidateOTLPMetricsURLs(t *testing.T) {
+	newData := func(endpoint map[string]any) *WorkflowData {
+		return &WorkflowData{RawFrontmatter: map[string]any{"observability": map[string]any{"otlp": map[string]any{"endpoint": endpoint}}}}
+	}
+	for _, metricsURL := range []string{"https://metrics.example.com/v1/metrics", "http://localhost:4318/v1/metrics", "http://127.0.0.1:4318", "${{ vars.METRICS_URL }}"} {
+		assert.NoError(t, validateOTLPMetricsURLs(newData(map[string]any{"url": "https://a.example.com", "metrics-url": metricsURL})), metricsURL)
+	}
+	assert.NoError(t, validateOTLPMetricsURLs(newData(map[string]any{"url": "http://collector.internal:4318"})), "endpoint url scheme is unchanged")
+	for _, metricsURL := range []string{"http://metrics.example.com/v1/metrics", "ftp://metrics.example.com", "not a url"} {
+		err := validateOTLPMetricsURLs(newData(map[string]any{"url": "https://a.example.com", "metrics-url": metricsURL}))
+		require.Error(t, err, metricsURL)
+		assert.Contains(t, err.Error(), "endpoint 1 metrics-url")
+		assert.Contains(t, err.Error(), "must use https://")
+		assert.NotContains(t, err.Error(), metricsURL, "error must not echo the full URL")
+	}
+}
+
+// TestOTLPEndpointEntryMetricsHeaders verifies headers are normalized separately
+// for a metrics URL whose host needs a different header form.
+func TestOTLPEndpointEntryMetricsHeaders(t *testing.T) {
+	headers := map[string]any{"Authorization": "Bearer ${{ secrets.TOKEN }}"}
+	sentryToMonitor := newOTLPEndpointEntry("https://o1.ingest.sentry.io/api/1/otlp", headers, "https://dce.example.metrics.ingest.monitor.azure.com/otlp/v1/metrics")
+	assert.NotEqual(t, sentryToMonitor.Headers, sentryToMonitor.MetricsHeaders)
+	assert.Contains(t, sentryToMonitor.MetricsHeaders, "Authorization=")
+	assert.NotContains(t, sentryToMonitor.MetricsHeaders, "sentry")
+
+	sameForm := newOTLPEndpointEntry("https://traces.example.com", headers, "https://metrics.example.com/v1/metrics")
+	assert.Empty(t, sameForm.MetricsHeaders, "metrics_headers is omitted when identical to headers")
+
+	noMetrics := newOTLPEndpointEntry("https://o1.ingest.sentry.io/api/1/otlp", headers, "")
+	assert.Empty(t, noMetrics.MetricsHeaders)
+}
+
+// TestAllowOTLPEndpointDomainsAzureWorkloadIdentity verifies the Entra authority host
+// for the configured cloud is allowlisted alongside the OTLP endpoint.
+func TestAllowOTLPEndpointDomainsAzureWorkloadIdentity(t *testing.T) {
+	for cloud, host := range map[string]string{"": "login.microsoftonline.com", "usgovernment": "login.microsoftonline.us", "china": "login.chinacloudapi.cn"} {
+		identity := map[string]any{"provider": "azure", "azure-tenant-id": "${{ vars.T }}", "azure-client-id": "${{ vars.C }}"}
+		if cloud != "" {
+			identity["azure-cloud"] = cloud
+		}
+		data := &WorkflowData{RawFrontmatter: map[string]any{"observability": map[string]any{"otlp": map[string]any{"workload-identity": identity}}}}
+		allowOTLPEndpointDomains(data, []otlpEndpointEntry{{URL: "https://dce.example.ingest.monitor.azure.com/dataCollectionRules/dcr-placeholder/streams/Microsoft-OTLP-Traces/otlp"}})
+		require.NotNil(t, data.NetworkPermissions)
+		assert.Contains(t, data.NetworkPermissions.Allowed, host, "cloud %q", cloud)
+		assert.Contains(t, data.NetworkPermissions.Allowed, "dce.example.ingest.monitor.azure.com")
+		assert.NotContains(t, data.NetworkPermissions.Allowed, "sts.googleapis.com")
+	}
 }

@@ -226,11 +226,110 @@ func getOTLPWorkloadIdentity(config *FrontmatterConfig, frontmatter map[string]a
 	provider, _ := workloadIdentity["provider"].(string)
 	audience, _ := workloadIdentity["audience"].(string)
 	serviceAccount, _ := workloadIdentity["service-account"].(string)
+	tenantID, _ := workloadIdentity["azure-tenant-id"].(string)
+	clientID, _ := workloadIdentity["azure-client-id"].(string)
+	cloud, _ := workloadIdentity["azure-cloud"].(string)
 	return &OTLPWorkloadIdentityConfig{
 		Provider:       provider,
 		Audience:       audience,
 		ServiceAccount: serviceAccount,
+		TenantID:       tenantID,
+		ClientID:       clientID,
+		Cloud:          cloud,
 	}
+}
+
+// otlpAzureDefaultAudience is the GitHub OIDC audience Entra federated credentials expect by default.
+const otlpAzureDefaultAudience = "api://AzureADTokenExchange"
+
+// otlpAzureAuthorityHosts maps Azure clouds to their Entra authority hosts.
+var otlpAzureAuthorityHosts = map[string]string{
+	"public":       "login.microsoftonline.com",
+	"usgovernment": "login.microsoftonline.us",
+	"china":        "login.chinacloudapi.cn",
+}
+
+// otlpAzureMonitorDomains maps Azure clouds to their Azure Monitor resource domains.
+// The Entra scope and every OTLP ingestion host that receives the token must use it.
+var otlpAzureMonitorDomains = map[string]string{
+	"public":       "monitor.azure.com",
+	"usgovernment": "monitor.azure.us",
+	"china":        "monitor.azure.cn",
+}
+
+// isOTLPLoopbackHost reports whether host is a local collector on the runner.
+func isOTLPLoopbackHost(host string) bool {
+	switch strings.ToLower(host) {
+	case "localhost", "127.0.0.1", "::1":
+		return true
+	}
+	return false
+}
+
+// isOTLPSecureTransportURL reports whether raw uses https, or http to a loopback collector.
+func isOTLPSecureTransportURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return false
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https":
+		return true
+	case "http":
+		return isOTLPLoopbackHost(u.Hostname())
+	}
+	return false
+}
+
+// isOTLPAzureMonitorURL reports whether raw is an https Azure Monitor ingestion URL
+// for the given cloud, or a loopback collector URL.
+func isOTLPAzureMonitorURL(raw, cloud string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" || u.User != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	if isOTLPLoopbackHost(host) {
+		return isOTLPSecureTransportURL(raw)
+	}
+	domain, ok := otlpAzureMonitorDomains[cloud]
+	if !ok || !strings.EqualFold(u.Scheme, "https") || !strings.HasSuffix(host, "."+domain) {
+		return false
+	}
+	// Match the runtime exchange: only the default https port and DNS-shaped labels.
+	if port := u.Port(); port != "" && port != "443" {
+		return false
+	}
+	for label := range strings.SplitSeq(host, ".") {
+		if !otlpAzureHostLabelPattern.MatchString(label) {
+			return false
+		}
+	}
+	return true
+}
+
+var otlpAzureHostLabelPattern = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
+
+// isOTLPAzureWorkloadIdentity reports whether workload identity targets Azure.
+func isOTLPAzureWorkloadIdentity(workloadIdentity *OTLPWorkloadIdentityConfig) bool {
+	return workloadIdentity != nil && strings.EqualFold(strings.TrimSpace(workloadIdentity.Provider), "azure")
+}
+
+// otlpAzureCloud returns the normalized Azure cloud name, defaulting to public.
+func otlpAzureCloud(workloadIdentity *OTLPWorkloadIdentityConfig) string {
+	cloud := strings.ToLower(strings.TrimSpace(workloadIdentity.Cloud))
+	if cloud == "" {
+		return "public"
+	}
+	return cloud
+}
+
+// otlpAzureAudience returns the GitHub OIDC audience for the Entra federated credential.
+func otlpAzureAudience(workloadIdentity *OTLPWorkloadIdentityConfig) string {
+	if audience := strings.TrimSpace(workloadIdentity.Audience); audience != "" {
+		return audience
+	}
+	return otlpAzureDefaultAudience
 }
 
 // googleWIFAudiences derives the canonical GitHub OIDC and Google STS audiences from a
@@ -455,10 +554,14 @@ func generateOTLPAttributesMaskStep() string {
 
 // otlpEndpointEntry is the wire format used when encoding the GH_AW_OTLP_ENDPOINTS
 // environment variable as a JSON array.  Each entry carries the endpoint URL and
-// its optional normalized (comma-separated key=value) headers string.
+// its optional normalized (comma-separated key=value) headers string, plus an
+// optional URL that replaces the endpoint URL for the metrics signal only and,
+// when that URL needs a different header form, the metrics headers.
 type otlpEndpointEntry struct {
-	URL     string `json:"url"`
-	Headers string `json:"headers,omitempty"`
+	URL            string `json:"url"`
+	Headers        string `json:"headers,omitempty"`
+	MetricsURL     string `json:"metrics_url,omitempty"`
+	MetricsHeaders string `json:"metrics_headers,omitempty"`
 }
 
 // collectOTLPCustomAttributes reads the `observability.otlp.attributes` map from
@@ -614,17 +717,14 @@ func collectAllOTLPEndpoints(frontmatter map[string]any) []otlpEndpointEntry {
 	case string:
 		// Backward-compat string form: endpoint: "https://..."
 		if ep != "" {
-			headers := normalizeOTLPHeadersForEndpoint(topHeadersRaw, ep)
-			entries = append(entries, otlpEndpointEntry{URL: ep, Headers: headers})
+			metricsURL, _ := otlpMap["metrics-endpoint"].(string)
+			entries = append(entries, newOTLPEndpointEntry(ep, topHeadersRaw, metricsURL))
 		}
 	case map[string]any:
 		// Object form: endpoint: {url: "...", headers: {...}}
 		if url, _ := ep["url"].(string); url != "" {
-			headers := ""
-			if h, hasH := ep["headers"]; hasH {
-				headers = normalizeOTLPHeadersForEndpoint(h, url)
-			}
-			entries = append(entries, otlpEndpointEntry{URL: url, Headers: headers})
+			metricsURL, _ := ep["metrics-url"].(string)
+			entries = append(entries, newOTLPEndpointEntry(url, ep["headers"], metricsURL))
 		}
 	case []any:
 		// Array form: endpoint: [{url: ..., headers: {...}}, ...]
@@ -637,15 +737,25 @@ func collectAllOTLPEndpoints(frontmatter map[string]any) []otlpEndpointEntry {
 			if url == "" {
 				continue
 			}
-			headers := ""
-			if h, hasH := itemMap["headers"]; hasH {
-				headers = normalizeOTLPHeadersForEndpoint(h, url)
-			}
-			entries = append(entries, otlpEndpointEntry{URL: url, Headers: headers})
+			metricsURL, _ := itemMap["metrics-url"].(string)
+			entries = append(entries, newOTLPEndpointEntry(url, itemMap["headers"], metricsURL))
 		}
 	}
 
 	return entries
+}
+
+// newOTLPEndpointEntry normalizes rawHeaders for the endpoint URL and, when the
+// metrics URL needs a different header form (for example only one of them is a
+// Sentry host), records separately normalized metrics headers.
+func newOTLPEndpointEntry(endpointURL string, rawHeaders any, metricsURL string) otlpEndpointEntry {
+	entry := otlpEndpointEntry{URL: endpointURL, Headers: normalizeOTLPHeadersForEndpoint(rawHeaders, endpointURL), MetricsURL: metricsURL}
+	if strings.TrimSpace(metricsURL) != "" {
+		if metricsHeaders := normalizeOTLPHeadersForEndpoint(rawHeaders, metricsURL); metricsHeaders != entry.Headers {
+			entry.MetricsHeaders = metricsHeaders
+		}
+	}
+	return entry
 }
 
 // encodeOTLPEndpoints serialises a slice of otlpEndpointEntry values to a compact
@@ -692,6 +802,9 @@ func extractRawOTLPEndpointMaps(obs map[string]any) []map[string]any {
 			entry := map[string]any{"url": ep}
 			if headersRaw != nil {
 				entry["headers"] = headersRaw
+			}
+			if metricsURL, _ := otlpMap["metrics-endpoint"].(string); metricsURL != "" {
+				entry["metrics-url"] = metricsURL
 			}
 			result = append(result, entry)
 		}
@@ -802,12 +915,14 @@ func resolveOTLPEndpointEntries(workflowData *WorkflowData) (entries []otlpEndpo
 	// Fall back to ParsedFrontmatter when raw map extraction found nothing.
 	if len(entries) == 0 {
 		if ep := getOTLPEndpointEnvValue(workflowData.ParsedFrontmatter); ep != "" {
-			var h string
+			var h any
+			var metricsURL string
 			if workflowData.ParsedFrontmatter.Observability != nil &&
 				workflowData.ParsedFrontmatter.Observability.OTLP != nil {
-				h = normalizeOTLPHeadersForEndpoint(workflowData.ParsedFrontmatter.Observability.OTLP.Headers, ep)
+				h = workflowData.ParsedFrontmatter.Observability.OTLP.Headers
+				metricsURL = workflowData.ParsedFrontmatter.Observability.OTLP.MetricsEndpoint
 			}
-			entries = []otlpEndpointEntry{{URL: ep, Headers: h}}
+			entries = []otlpEndpointEntry{newOTLPEndpointEntry(ep, h, metricsURL)}
 		}
 	}
 
@@ -838,11 +953,20 @@ func allowOTLPEndpointDomains(workflowData *WorkflowData, entries []otlpEndpoint
 		strings.EqualFold(strings.TrimSpace(workloadIdentity.Provider), "google") {
 		allow("sts.googleapis.com", "iamcredentials.googleapis.com")
 		otlpLog.Print("Added Google workload identity hosts to network allowlist")
+	} else if isOTLPAzureWorkloadIdentity(workloadIdentity) {
+		if host, ok := otlpAzureAuthorityHosts[otlpAzureCloud(workloadIdentity)]; ok {
+			allow(host)
+			otlpLog.Printf("Added Azure workload identity authority host to network allowlist: %s", host)
+		}
 	}
 	for _, e := range entries {
 		if domain := extractOTLPEndpointDomain(e.URL); domain != "" {
 			allow(domain)
 			otlpLog.Printf("Added OTLP domain to network allowlist: %s", domain)
+		}
+		if domain := extractOTLPEndpointDomain(e.MetricsURL); domain != "" {
+			allow(domain)
+			otlpLog.Printf("Added OTLP metrics domain to network allowlist: %s", domain)
 		}
 	}
 }

@@ -14,8 +14,9 @@ import (
 // Headers are kept as any (original format: string or map) so that the workflow
 // package can later normalise both supported forms correctly.
 type observabilityImportEndpoint struct {
-	URL     string `json:"url"`
-	Headers any    `json:"headers,omitempty"`
+	URL        string `json:"url"`
+	MetricsURL string `json:"metrics-url,omitempty"`
+	Headers    any    `json:"headers,omitempty"`
 }
 
 // extractOTLPEndpointsFromObsMap reads the `otlp.endpoint` field from a raw
@@ -40,6 +41,9 @@ func extractOTLPEndpointsFromObsMap(obs map[string]any) []observabilityImportEnd
 	case string:
 		if ep != "" {
 			entry := observabilityImportEndpoint{URL: ep}
+			if m, ok := otlpMap["metrics-endpoint"].(string); ok {
+				entry.MetricsURL = m
+			}
 			if headersRaw != nil {
 				entry.Headers = headersRaw
 			}
@@ -49,6 +53,9 @@ func extractOTLPEndpointsFromObsMap(obs map[string]any) []observabilityImportEnd
 		url, ok := ep["url"].(string)
 		if ok && url != "" {
 			entry := observabilityImportEndpoint{URL: url}
+			if m, ok := ep["metrics-url"].(string); ok {
+				entry.MetricsURL = m
+			}
 			if h, hasH := ep["headers"]; hasH {
 				entry.Headers = h
 			}
@@ -65,6 +72,9 @@ func extractOTLPEndpointsFromObsMap(obs map[string]any) []observabilityImportEnd
 				continue
 			}
 			entry := observabilityImportEndpoint{URL: url}
+			if m, ok := itemMap["metrics-url"].(string); ok {
+				entry.MetricsURL = m
+			}
 			if h, hasH := itemMap["headers"]; hasH {
 				entry.Headers = h
 			}

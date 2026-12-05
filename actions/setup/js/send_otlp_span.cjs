@@ -1048,14 +1048,17 @@ function hasProxyConfigured(endpoint) {
  * @param {string} url
  * @param {Record<string, string>} headers
  * @param {string | Buffer} body
+ * @param {boolean} [followRedirects] - false when headers carry credentials that must not reach a redirect target
  * @returns {{ ok: boolean, status: number, statusText: string, responseBody: Buffer, contentType: string, diagnosticsUnavailable: boolean }}
  */
-function sendOTLPViaCurl(url, headers, body) {
+function sendOTLPViaCurl(url, headers, body, followRedirects = true) {
   /** @type {string[]} */
   const args = [
+    // --disable must come first: it stops a curlrc from re-enabling --location.
+    ...(followRedirects ? [] : ["--disable"]),
     "--silent",
     "--show-error",
-    "--location",
+    ...(followRedirects ? ["--location"] : []),
     "--suppress-connect-headers",
     "--dump-header",
     "-",
@@ -1279,6 +1282,8 @@ function formatOTLPExportFailureMessage(response, reason) {
  * @typedef {Object} OTLPEndpointEntry
  * @property {string} url      - OTLP base URL (e.g. https://traces.example.com:4317)
  * @property {string} [headers] - Per-endpoint headers in "key=value,key=value" format
+ * @property {string} [metrics_url] - Replaces url for the metrics signal (e.g. Azure Monitor's metrics ingestion host); used as the final URL
+ * @property {string} [metrics_headers] - Headers normalized for metrics_url when they differ from headers (e.g. only one URL is a Sentry host)
  */
 
 /**
@@ -1321,6 +1326,24 @@ function getOTLPIfMissingMode(value) {
  * default (endpoint set, headers secret unset) can never leak telemetry before
  * the agent job's check_otlp_default_credentials.sh step runs, because that
  * step only runs in one job while this function runs in all of them.
+/**
+ * Metrics URLs receive the endpoint credentials, so they must use https, or http
+ * to a loopback collector.
+ * @param {string} raw
+ * @returns {boolean}
+ */
+function isSecureOTLPTransportURL(raw) {
+  let url;
+  try {
+    url = new URL(raw.trim());
+  } catch {
+    return false;
+  }
+  if (url.protocol === "https:") return true;
+  return url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname.toLowerCase());
+}
+
+/**
  *
  * @returns {OTLPEndpointEntry[]}
  */
@@ -1346,10 +1369,15 @@ function parseOTLPEndpoints() {
           }
           return true;
         })
-        .map(e => ({
-          url: e.url,
-          ...(typeof e.headers === "string" && e.headers ? { headers: e.headers } : {}),
-        }));
+        .map(e => {
+          const metricsURL = typeof e.metrics_url === "string" && isSecureOTLPTransportURL(e.metrics_url) ? e.metrics_url.trim() : "";
+          return {
+            url: e.url,
+            ...(typeof e.headers === "string" && e.headers ? { headers: e.headers } : {}),
+            ...(metricsURL ? { metrics_url: metricsURL } : {}),
+            ...(metricsURL && typeof e.metrics_headers === "string" && e.metrics_headers ? { metrics_headers: e.metrics_headers } : {}),
+          };
+        });
       return valid;
     }
   } catch {
@@ -1372,14 +1400,19 @@ function parseOTLPEndpoints() {
  */
 async function sendOTLPToAllEndpoints(endpoints, payload, opts = {}) {
   const results = await Promise.allSettled(
-    endpoints.map(ep =>
-      sendOTLPSpan(ep.url, payload, {
+    endpoints.map(ep => {
+      // An explicit metrics URL is the final signal URL (like
+      // OTEL_EXPORTER_OTLP_METRICS_ENDPOINT) and carries headers normalized for it.
+      const useMetricsURL = opts.signal === "metrics" && Boolean(ep.metrics_url);
+      const headers = useMetricsURL && ep.metrics_headers !== undefined ? ep.metrics_headers : ep.headers;
+      return sendOTLPSpan(useMetricsURL && ep.metrics_url ? ep.metrics_url : ep.url, payload, {
         ...opts,
+        exactURL: useMetricsURL,
         // Pass per-endpoint headers so each collector receives only its own
         // credentials (not the merged set from a different endpoint).
-        headersOverride: ep.headers !== undefined ? ep.headers : "",
-      })
-    )
+        headersOverride: headers !== undefined ? headers : "",
+      });
+    })
   );
   return results.map(result => result.status === "fulfilled" && result.value === true);
 }
@@ -1400,12 +1433,12 @@ async function sendOTLPToAllEndpoints(endpoints, payload, opts = {}) {
  * for the matching signal;
  * both accept `http/json` (the compatibility default) or `http/protobuf`.
  *
- * @param {string} endpoint  - OTLP base URL (e.g. https://traces.example.com:4317)
+ * @param {string} endpoint  - OTLP base URL (e.g. https://traces.example.com:4317), or the final URL when exactURL is true
  * @param {any} payload   - Serialisable OTLP JSON object
- * @param {{ maxRetries?: number, baseDelayMs?: number, skipJSONL?: boolean, headersOverride?: string, signal?: "traces" | "logs" | "metrics", sanitize?: (payload: any) => any }} [opts]
+ * @param {{ maxRetries?: number, baseDelayMs?: number, skipJSONL?: boolean, headersOverride?: string, signal?: "traces" | "logs" | "metrics", sanitize?: (payload: any) => any, exactURL?: boolean }} [opts]
  * @returns {Promise<boolean>}
  */
-async function sendOTLPSpan(endpoint, payload, { maxRetries = 2, baseDelayMs = 100, skipJSONL = false, headersOverride = undefined, signal = "traces", sanitize = sanitizeOTLPPayload } = {}) {
+async function sendOTLPSpan(endpoint, payload, { maxRetries = 2, baseDelayMs = 100, skipJSONL = false, headersOverride = undefined, signal = "traces", sanitize = sanitizeOTLPPayload, exactURL = false } = {}) {
   if (signal === "metrics" && process.env.GH_AW_OTEL_METRICS !== "true") {
     return false;
   }
@@ -1423,7 +1456,7 @@ async function sendOTLPSpan(endpoint, payload, { maxRetries = 2, baseDelayMs = 1
   const signalBase = base.replace(/\/v1\/(?:traces|logs|metrics)$/, "");
   const azureSignal = signal === "metrics" ? "Metrics" : signal === "logs" ? "Logs" : "Traces";
   const signalBaseForExport = signalBase.replace(/\/streams\/Microsoft-OTLP-(?:Traces|Logs|Metrics)\/otlp$/, () => `/streams/Microsoft-OTLP-${azureSignal}/otlp`);
-  const url = (signal === "traces" ? base + (base.endsWith("/v1/traces") ? "" : "/v1/traces") : signalBaseForExport + `/v1/${signal}`) + suffix;
+  const url = exactURL ? endpoint.trim() : (signal === "traces" ? base + (base.endsWith("/v1/traces") ? "" : "/v1/traces") : signalBaseForExport + `/v1/${signal}`) + suffix;
   // Use headersOverride when explicitly provided (including empty string, which means
   // "this endpoint has no configured headers" in the multi-endpoint fan-out path).
   // Fall back to OTEL_EXPORTER_OTLP_HEADERS only when headersOverride is absent
@@ -1455,19 +1488,30 @@ async function sendOTLPSpan(endpoint, payload, { maxRetries = 2, baseDelayMs = 1
     if (key.toLowerCase() === "content-type") delete extraHeaders[key];
   }
   const headers = { "Content-Type": protocol === "http/protobuf" ? "application/x-protobuf" : "application/json", ...extraHeaders };
+  // Configured headers usually carry credentials (Authorization, x-sentry-auth,
+  // vendor API keys). fetch and curl forward custom headers to redirect targets,
+  // so never follow redirects when any are present.
+  const followRedirects = Object.keys(extraHeaders).length === 0;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     if (attempt > 0) {
       await new Promise(resolve => setTimeout(resolve, baseDelayMs * 2 ** (attempt - 1)));
     }
     try {
       const response = hasProxyConfigured(endpoint)
-        ? sendOTLPViaCurl(url, headers, sanitizedBody)
+        ? sendOTLPViaCurl(url, headers, sanitizedBody, followRedirects)
         : await fetch(url, {
             method: "POST",
             headers,
             body: sanitizedBody,
+            redirect: followRedirects ? "follow" : "manual",
             signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
           });
+      if (!followRedirects && response.status >= 300 && response.status < 400) {
+        const reason = `redirect (HTTP ${response.status}) not followed because this endpoint has configured headers that may carry credentials; configure the final collector URL`;
+        console.warn(`OTLP export failed: ${reason}`);
+        recordOTLPExportError({ endpoint, status: response.status, reason });
+        return false;
+      }
       if (response.ok) {
         let diagnostic;
         try {

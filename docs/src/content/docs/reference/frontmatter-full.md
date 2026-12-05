@@ -25404,6 +25404,16 @@ observability:
       # allowlist.
       url: "example-value"
 
+      # Optional final OTLP metrics URL for this endpoint, used as-is (no /v1/metrics is
+      # appended) instead of the endpoint URL for the metrics signal only. Use it when
+      # the backend ingests metrics on a different host or path, such as Azure Monitor
+      # (https://<dce>.<region>-1.metrics.ingest.monitor.azure.com/dataCollectionRules/<dcr-immutable-id>/streams/Custom-Metrics-<name>/otlp/v1/metrics).
+      # Uses the same header values and workload identity token; header names are
+      # normalized for the metrics host. Static hostnames are added to the network
+      # firewall allowlist.
+      # (optional)
+      metrics-url: "example-value"
+
       # (optional)
       # Accepted formats:
 
@@ -25441,6 +25451,14 @@ observability:
     # secrets.OTLP_HEADERS }}. Injected as the OTEL_EXPORTER_OTLP_HEADERS environment
     # variable.
     headers: "example-value"
+
+    # Optional final OTLP metrics URL for the backward-compat string endpoint form,
+    # used as-is (no /v1/metrics is appended) instead of endpoint for the metrics
+    # signal only. Object and array endpoint entries use their own metrics-url. Use it
+    # when the backend ingests metrics on a different host, such as Azure Monitor.
+    # Static hostnames are added to the network firewall allowlist.
+    # (optional)
+    metrics-endpoint: "example-value"
 
     # How to handle missing OTLP endpoint/header values at runtime (for example from
     # unset secrets). 'error' fails workflow startup (default), 'warn' logs a warning
@@ -25497,22 +25515,46 @@ observability:
       audience: "example-value"
 
     # Exchange a GitHub Actions OIDC token for a cloud access token before OTLP
-    # export. Google Workload Identity Federation is currently supported.
+    # export. Supported providers: google (Workload Identity Federation) and azure
+    # (Microsoft Entra ID workload identity federation for Azure Monitor OTLP
+    # ingestion).
     # (optional)
     workload-identity:
       # Cloud workload identity provider.
       provider: "google"
 
-      # Google Workload Identity Provider resource name (e.g.
-      # projects/PROJECT_NUMBER/locations/global/workloadIdentityPools/POOL/providers/PROVIDER).
-      # The GitHub OIDC audience (https://iam.googleapis.com/...) and Google STS
-      # audience (//iam.googleapis.com/...) are derived from it; either fully-qualified
-      # form is also accepted.
+      # google: Workload Identity Provider resource name (e.g.
+      # projects/PROJECT_NUMBER/locations/global/workloadIdentityPools/POOL/providers/PROVIDER);
+      # the GitHub OIDC audience (https://iam.googleapis.com/...) and Google STS
+      # audience (//iam.googleapis.com/...) are derived from it, and either
+      # fully-qualified form is also accepted. azure: optional GitHub OIDC audience
+      # matching the Entra federated credential (default api://AzureADTokenExchange).
+      # (optional)
       audience: "example-value"
 
-      # Optional Google service account email to impersonate after STS token exchange.
+      # google only: optional Google service account email to impersonate after STS
+      # token exchange.
       # (optional)
       service-account: "example-value"
+
+      # azure only: Microsoft Entra tenant ID (GUID) or a GitHub Actions expression such
+      # as ${{ vars.AZURE_TENANT_ID }}.
+      # (optional)
+      azure-tenant-id: "example-value"
+
+      # azure only: client ID (GUID) of the app registration or user-assigned managed
+      # identity holding the GitHub federated credential, or a GitHub Actions expression
+      # such as ${{ vars.AZURE_CLIENT_ID }}. The identity needs the Monitoring Metrics
+      # Publisher role on the data collection rule.
+      # (optional)
+      azure-client-id: "example-value"
+
+      # azure only: Azure cloud whose Entra authority issues the token (default public).
+      # The token scope is always that cloud's Azure Monitor scope
+      # (https://monitor.azure.com/.default, https://monitor.azure.us/.default, or
+      # https://monitor.azure.cn/.default).
+      # (optional)
+      azure-cloud: "public"
 
   # Format 2: Disable compiler-managed OTLP configuration, including defaults and
   # imported settings, when set in the main workflow.

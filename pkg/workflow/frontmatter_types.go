@@ -265,10 +265,18 @@ type OTLPGitHubAppConfig struct {
 }
 
 // OTLPWorkloadIdentityConfig configures cloud workload identity federation for OTLP export.
+//
+// Google uses Audience (workload identity provider) and optional ServiceAccount.
+// Azure uses TenantID and ClientID with optional Audience (GitHub OIDC audience,
+// default api://AzureADTokenExchange) and Cloud (public, usgovernment, china).
+// The Azure token scope is always the cloud's Azure Monitor scope.
 type OTLPWorkloadIdentityConfig struct {
 	Provider       string `json:"provider,omitempty"`
 	Audience       string `json:"audience,omitempty"`
 	ServiceAccount string `json:"service-account,omitempty"`
+	TenantID       string `json:"azure-tenant-id,omitempty"`
+	ClientID       string `json:"azure-client-id,omitempty"`
+	Cloud          string `json:"azure-cloud,omitempty"`
 }
 
 // OTLPConfig holds configuration for OTLP (OpenTelemetry Protocol) trace export.
@@ -283,6 +291,11 @@ type OTLPConfig struct {
 	// When a static URL is provided, its hostname is automatically added to the
 	// network firewall allowlist.
 	Endpoint any `json:"endpoint,omitempty"`
+
+	// MetricsEndpoint overrides the string-form endpoint URL for the metrics
+	// signal only, for backends that ingest metrics on a separate host such as
+	// Azure Monitor. Object and array endpoint entries use metrics-url instead.
+	MetricsEndpoint string `json:"metrics-endpoint,omitempty"`
 
 	// Headers holds HTTP headers for the backward-compat string endpoint form.
 	// Only used when Endpoint is a plain string; object/array endpoint entries
@@ -335,7 +348,7 @@ type OTLPConfig struct {
 	GitHubApp *OTLPGitHubAppConfig `json:"github-app,omitempty"`
 
 	// WorkloadIdentity exchanges a GitHub Actions OIDC token for a cloud access
-	// token before OTLP export. Google is currently the supported provider.
+	// token before OTLP export. Supported providers are google and azure.
 	WorkloadIdentity *OTLPWorkloadIdentityConfig `json:"workload-identity,omitempty"`
 }
 
