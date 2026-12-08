@@ -48,6 +48,56 @@ describe("trusted connector Entra exchange", () => {
     for (const opts of [issue, exchange]) expect(opts).toMatchObject({ redirect: "error", cache: "no-store", credentials: "omit" });
   });
 
+  it("exchanges through a fixed Entra agent identity when GH_AW_AZURE_AGENT_ID is set", async () => {
+    const agent = "00000000-0000-0000-0000-0000000000a1";
+    const debug = vi.fn();
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce(json({ value: "assertion-fixture" }))
+      .mockResolvedValueOnce(json({ token_type: "Bearer", access_token: "blueprint-t1", expires_in: 3900 }))
+      .mockResolvedValueOnce(json(granted("agent")));
+    const getToken = tokenSource({ ...env, GH_AW_AZURE_AGENT_ID: agent }, fetchImpl, Date.now, debug);
+    expect(await getToken()).toBe("access-agent");
+    const [, [, first], [, second]] = fetchImpl.mock.calls;
+    expect(Object.fromEntries(first.body)).toEqual({
+      client_id: env.GH_AW_AZURE_CLIENT_ID,
+      scope: "api://AzureADTokenExchange/.default",
+      grant_type: "client_credentials",
+      client_assertion_type: "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
+      client_assertion: "assertion-fixture",
+      fmi_path: agent,
+    });
+    expect(Object.fromEntries(second.body)).toEqual({
+      client_id: agent,
+      scope: env.GH_AW_AZURE_SCOPE,
+      grant_type: "client_credentials",
+      client_assertion_type: "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
+      client_assertion: "blueprint-t1",
+    });
+    expect(debug.mock.calls.flat()).toContain("azure.agent.exchange.success");
+    expect(debug.mock.calls.flat().join(" ")).not.toMatch(/blueprint-t1|assertion-fixture|access-agent/);
+  });
+
+  it.each([
+    ["non-UUID agent", { GH_AW_AZURE_AGENT_ID: "not-a-uuid" }],
+    ["agent equal to blueprint client", { GH_AW_AZURE_AGENT_ID: env.GH_AW_AZURE_CLIENT_ID.toUpperCase() }],
+    ["sovereign cloud", { GH_AW_AZURE_AGENT_ID: "00000000-0000-0000-0000-0000000000a1", GH_AW_AZURE_CLOUD: "usgovernment" }],
+  ])("rejects %s before minting", (_name, extra) => {
+    const fetchImpl = vi.fn();
+    expect(() => tokenSource({ ...env, ...extra }, fetchImpl)).toThrow(/^Connector Azure credential unavailable;/);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("fails closed without leaking diagnostics when the blueprint hop is refused", async () => {
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce(json({ value: "assertion-fixture" }))
+      .mockResolvedValueOnce(new Response("AADSTS82001 private diagnostic", { status: 400 }));
+    const get = tokenSource({ ...env, GH_AW_AZURE_AGENT_ID: "00000000-0000-0000-0000-0000000000a1" }, fetchImpl);
+    await expect(get()).rejects.toThrow(/^Connector Azure credential unavailable; check federation, scope, and job OIDC permission$/);
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
   it("reuses a healthy token, coalesces renewal, and never falls back to expired credentials", async () => {
     let time = 0;
     let issued = 0;

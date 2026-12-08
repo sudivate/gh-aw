@@ -443,6 +443,34 @@ events. The stop step emits these
 diagnostics; they contain no tokens, identities, scopes, URLs, or provider errors.
 If teardown does not run, the events may be unavailable.
 
+#### Entra Agent ID
+
+For `phase: agent` and `phase: safe-output`, set `azure-agent-id` to have
+the broker issue tokens to a [Microsoft Entra agent identity](https://learn.microsoft.com/en-us/entra/agent-id/identity-platform/what-is-agent-id)
+instead of a plain application. `azure-client-id` is then the agent identity
+blueprint that holds the GitHub federated identity credential:
+
+```yaml
+    azure-oidc:
+      azure-tenant-id: ${{ vars.AZURE_TENANT_ID }}
+      azure-client-id: ${{ vars.AGENT_BLUEPRINT_READ_CLIENT_ID }}
+      azure-agent-id: ${{ vars.AGENT_READ_ID }}
+      azure-scope: https://management.azure.com/.default
+```
+
+The broker first exchanges the GitHub assertion for a blueprint token
+(`api://AzureADTokenExchange/.default`, `fmi_path` set to the agent), then
+exchanges that token for the resource scope as the agent identity. The agent
+is fixed at compile time; the sandbox cannot choose it. Sign-in logs, Azure
+RBAC and Agent 365 attribute the calls to the agent identity.
+
+The blueprint's federated credential is the trust boundary: any workflow its
+subject admits can request any agent identity under that blueprint. Use one
+blueprint per risk tier and restrict its subject to a GitHub environment.
+Readers and writers already require different `azure-client-id` values, so
+read and write tiers need separate blueprints. Agent ID is public cloud only
+and is not supported for `phase: inference`.
+
 If a federated writer can run live, set `safe-outputs.environment` to a
 **literal name reserved for the `safe_outputs` job**, such as `connector-publish`.
 Conditional staging still requires it; a statically staged-only writer does

@@ -108,6 +108,9 @@ func (c *Compiler) connectorAzureBrokerSteps(data *WorkflowData, phase string, t
 			if azure.Audience != "" {
 				steps = append(steps, formatYAMLEnv("          ", "GH_AW_AZURE_AUDIENCE", azure.Audience))
 			}
+			if azure.AgentID != "" {
+				steps = append(steps, formatYAMLEnv("          ", "GH_AW_AZURE_AGENT_ID", azure.AgentID))
+			}
 			if condition != "" {
 				steps = append(steps, formatYAMLEnv("          ", "GH_AW_CONNECTOR_STAGED", staged))
 			}
