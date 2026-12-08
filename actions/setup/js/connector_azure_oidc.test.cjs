@@ -98,6 +98,67 @@ describe("trusted connector Entra exchange", () => {
     expect(fetchImpl).toHaveBeenCalledTimes(2);
   });
 
+  it.each([
+    ["resolved empty", { GH_AW_AZURE_AGENT_ID: "", GH_AW_AZURE_AGENT_ID_REQUIRED: "true" }],
+    ["missing", { GH_AW_AZURE_AGENT_ID_REQUIRED: "true" }],
+  ])("fails closed instead of using the blueprint when a required agent ID is %s", async (_name, extra) => {
+    const fetchImpl = vi.fn();
+    expect(() => tokenSource({ ...env, ...extra }, fetchImpl)).toThrow(/^Connector Azure credential unavailable;/);
+    expect(fetchImpl).not.toHaveBeenCalled();
+    await expect(start({ ...env, ...extra, GITHUB_OUTPUT: "/dev/null", GH_AW_CONNECTOR_BROKER_TIMEOUT_MINUTES: "1" })).rejects.toThrow(/^Connector Azure credential unavailable;/);
+  });
+
+  it.each([
+    ["missing token_type", { access_token: "blueprint-t1", expires_in: 3600 }],
+    ["non-bearer token_type", { token_type: "pop", access_token: "blueprint-t1", expires_in: 3600 }],
+    ["missing access_token", { token_type: "Bearer", expires_in: 3600 }],
+  ])("rejects a blueprint hop with %s without calling the agent hop", async (_name, body) => {
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce(json({ value: "assertion-fixture" }))
+      .mockResolvedValueOnce(json(body));
+    const get = tokenSource({ ...env, GH_AW_AZURE_AGENT_ID: "00000000-0000-0000-0000-0000000000a1" }, fetchImpl);
+    await expect(get()).rejects.toThrow(/^Connector Azure credential unavailable;/);
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ["refused", new Response("AADSTS700016 private diagnostic", { status: 400 })],
+    ["malformed", json({ token_type: "Bearer", access_token: "access-agent", expires_in: "soon" })],
+  ])("fails closed and never serves the blueprint token when the agent hop is %s", async (_name, response) => {
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce(json({ value: "assertion-fixture" }))
+      .mockResolvedValueOnce(json({ token_type: "Bearer", access_token: "blueprint-t1", expires_in: 3600 }))
+      .mockResolvedValueOnce(response);
+    const get = tokenSource({ ...env, GH_AW_AZURE_AGENT_ID: "00000000-0000-0000-0000-0000000000a1" }, fetchImpl);
+    const error = await get().catch(e => e);
+    expect(error.message).toMatch(/^Connector Azure credential unavailable;/);
+    expect(error.message).not.toMatch(/blueprint-t1|AADSTS/);
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+  });
+
+  it("renews through both hops using the agent token lifetime, not the blueprint token", async () => {
+    let time = 0;
+    let round = 0;
+    const fetchImpl = vi.fn(async (_url, init) => {
+      if (init.method === "GET") return json({ value: "assertion-" + ++round });
+      const body = Object.fromEntries(init.body);
+      if (body.fmi_path) return json({ token_type: "Bearer", access_token: "blueprint-" + round, expires_in: 120 });
+      expect(body.client_assertion).toBe("blueprint-" + round);
+      return json(granted("agent-" + round));
+    });
+    const get = tokenSource({ ...env, GH_AW_AZURE_AGENT_ID: "00000000-0000-0000-0000-0000000000a1" }, fetchImpl, () => time);
+    expect(await get()).toBe("access-agent-1");
+    time += (3600 - 61) * 1000;
+    expect(await get()).toBe("access-agent-1");
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+    time += 2000;
+    expect(await get()).toBe("access-agent-2");
+    expect(fetchImpl).toHaveBeenCalledTimes(6);
+    expect(Object.fromEntries(fetchImpl.mock.calls[4][1].body).fmi_path).toBe("00000000-0000-0000-0000-0000000000a1");
+  });
+
   it("reuses a healthy token, coalesces renewal, and never falls back to expired credentials", async () => {
     let time = 0;
     let issued = 0;

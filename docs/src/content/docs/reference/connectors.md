@@ -461,14 +461,16 @@ blueprint that holds the GitHub federated identity credential:
 The broker first exchanges the GitHub assertion for a blueprint token
 (`api://AzureADTokenExchange/.default`, `fmi_path` set to the agent), then
 exchanges that token for the resource scope as the agent identity. The agent
-is fixed at compile time; the sandbox cannot choose it. Sign-in logs, Azure
+is fixed at compile time; the sandbox cannot choose it. If the configured
+`vars` reference resolves empty at runtime, the broker fails closed rather than
+falling back to the blueprint. Sign-in logs, Azure
 RBAC and Agent 365 attribute the calls to the agent identity.
 
 The blueprint's federated credential is the trust boundary: any workflow its
 subject admits can request any agent identity under that blueprint. Use one
 blueprint per risk tier and restrict its subject to a GitHub environment.
-Readers and writers already require different `azure-client-id` values, so
-read and write tiers need separate blueprints. Agent ID is public cloud only
+Readers and writers must not share an `azure-client-id` or an
+`azure-agent-id`, so read and write tiers need separate blueprints. Agent ID is public cloud only
 and is not supported for `phase: inference`.
 
 If a federated writer can run live, set `safe-outputs.environment` to a

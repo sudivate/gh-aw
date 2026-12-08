@@ -34,6 +34,7 @@ function tokenSource(env, fetchImpl = globalThis.fetch, now = Date.now, debug = 
   // tokens are issued to this agent identity. The agent is fixed at compile
   // time; socket callers cannot select it.
   const agent = env.GH_AW_AZURE_AGENT_ID || "";
+  if (env.GH_AW_AZURE_AGENT_ID_REQUIRED === "true" && !agent) throw failure();
   if (!bounded(tenant) || !uuid.test(tenant) || !bounded(client) || !uuid.test(client) || !Object.hasOwn(hosts, cloud) || !validBearer(requestToken)) throw failure();
   if (!bounded(scope) || !resourceScope.test(scope) || !bounded(audience)) throw failure();
   if (agent && (!bounded(agent) || !uuid.test(agent) || agent.toLowerCase() === client.toLowerCase() || cloud !== "public")) throw failure();
@@ -93,7 +94,7 @@ function tokenSource(env, fetchImpl = globalThis.fetch, now = Date.now, debug = 
 
 async function start(env) {
   tokenSource(env); // Validate before advertising a socket; do not mint on startup.
-  return startBroker(__filename, env, ["ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_ID_TOKEN_REQUEST_TOKEN", "GH_AW_AZURE_TENANT_ID", "GH_AW_AZURE_CLIENT_ID", "GH_AW_AZURE_SCOPE", "GH_AW_AZURE_AUDIENCE", "GH_AW_AZURE_CLOUD", "GH_AW_AZURE_AGENT_ID"], true);
+  return startBroker(__filename, env, ["ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_ID_TOKEN_REQUEST_TOKEN", "GH_AW_AZURE_TENANT_ID", "GH_AW_AZURE_CLIENT_ID", "GH_AW_AZURE_SCOPE", "GH_AW_AZURE_AUDIENCE", "GH_AW_AZURE_CLOUD", "GH_AW_AZURE_AGENT_ID", "GH_AW_AZURE_AGENT_ID_REQUIRED"], true);
 }
 
 module.exports = { tokenSource, start };
