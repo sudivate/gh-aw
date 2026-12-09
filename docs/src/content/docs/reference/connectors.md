@@ -473,6 +473,20 @@ Readers and writers must not share an `azure-client-id` or an
 `azure-agent-id`, so read and write tiers need separate blueprints. Agent ID is public cloud only
 and is not supported for `phase: inference`.
 
+Never point a plain `azure-oidc` credential (without `azure-agent-id`) at a
+blueprint client ID. The blueprint itself can obtain tokens for some resources,
+including Microsoft Graph with permission to create agent identities.
+
+Conditional Access policies that target an agent identity or its blueprint
+apply to broker token requests, so you can block one workflow's identity
+without touching others. Agent identities created through Microsoft Graph
+appear in the Microsoft Entra admin center but not in the
+[Agent 365 registry](https://learn.microsoft.com/en-us/entra/agent-id/create-blueprint#register-agents-in-the-agent-365-registry)
+until you register them. This is a one-time administrator step; the broker
+needs no registry permissions. When registering, use a `sourceAgentId`
+without `/` (for example `ghaw-<repo>-read`) because the value becomes the
+registration ID.
+
 If a federated writer can run live, set `safe-outputs.environment` to a
 **literal name reserved for the `safe_outputs` job**, such as `connector-publish`.
 Conditional staging still requires it; a statically staged-only writer does
