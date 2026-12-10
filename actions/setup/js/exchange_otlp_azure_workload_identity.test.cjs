@@ -12,6 +12,7 @@ const client = "00000000-0000-0000-0000-000000000002";
 const defaults = {
   GH_AW_OTLP_AZURE_TENANT_ID: tenant,
   GH_AW_OTLP_AZURE_CLIENT_ID: client,
+  GH_AW_OTLP_AZURE_AGENT_ID: "",
   GH_AW_OTLP_AZURE_CLOUD: "",
   GH_AW_OTLP_WIF_AUDIENCE: "",
   GH_AW_OTLP_ENDPOINTS: JSON.stringify([{ url: "https://example.region.ingest.monitor.azure.com/path?api-version=1" }]),
@@ -333,5 +334,105 @@ describe("Azure Monitor workload identity exchange", () => {
     const source = readFileSync(new URL("./exchange_otlp_azure_workload_identity.cjs", import.meta.url));
     const embedded = readFileSync(new URL("../../../pkg/workflow/js/exchange_otlp_azure_workload_identity.cjs", import.meta.url));
     expect(embedded.equals(source)).toBe(true);
+  });
+});
+
+describe("Agent 365 workload identity exchange", () => {
+  const route = `https://agent365.svc.cloud.microsoft/observabilityService/tenants/${tenant}/otlp/agents/${client}/traces?api-version=1`;
+  beforeEach(() => {
+    vi.stubGlobal("core", coreMock);
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(json({ access_token: "access-token", token_type: "Bearer" })));
+    for (const [key, value] of Object.entries(defaults)) vi.stubEnv(key, value);
+    vi.stubEnv("GH_AW_OTLP_AZURE_TARGET", "agent365");
+    vi.stubEnv("GH_AW_OTLP_ENDPOINTS", JSON.stringify([{ url: route }]));
+    coreMock.getIDToken.mockResolvedValue("oidc-assertion");
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+    vi.clearAllMocks();
+    coreMock.getIDToken.mockReset();
+  });
+
+  it("pins the public authority and Agent 365 scope", async () => {
+    expect(await main()).toBe("access-token");
+    const [url, options] = vi.mocked(fetch).mock.calls[0];
+    expect(url).toBe(`https://login.microsoftonline.com/${tenant}/oauth2/v2.0/token`);
+    expect(Object.fromEntries(options.body)).toMatchObject({ client_id: client, scope: "9b975845-388f-4429-889e-eab1ef63949c/.default", grant_type: "client_credentials" });
+    expect(coreMock.setOutput).toHaveBeenCalledWith("token", "access-token");
+  });
+
+  it("accepts loopback collectors and the explicit default port", async () => {
+    vi.stubEnv("GH_AW_OTLP_ENDPOINTS", JSON.stringify([{ url: route.replace("microsoft/", "microsoft:443/") }, { url: "http://localhost:4318" }]));
+    await expect(main()).resolves.toBe("access-token");
+  });
+
+  it.each([
+    ["Azure Monitor host", "https://example.ingest.monitor.azure.com/v1/traces"],
+    ["lookalike host", route.replace("agent365.svc.cloud.microsoft", "agent365.svc.cloud.microsoft.evil.example")],
+    ["subdomain", route.replace("agent365.svc", "x.agent365.svc")],
+    ["plain HTTP", route.replace("https:", "http:")],
+    ["non-default port", route.replace("microsoft/", "microsoft:8443/")],
+    ["delegated route", route.replace("/observabilityService/", "/observability/")],
+    ["other tenant", route.replace(`tenants/${tenant}`, "tenants/00000000-0000-0000-0000-000000000009")],
+    ["other agent", route.replace(`agents/${client}`, "agents/00000000-0000-0000-0000-000000000009")],
+    ["logs path", route.replace("/traces?", "/logs?")],
+  ])("rejects %s before any network call", async (_label, url) => {
+    vi.stubEnv("GH_AW_OTLP_ENDPOINTS", JSON.stringify([{ url }]));
+    await expect(main()).rejects.toThrow(/^Agent 365 workload identity unavailable: .*Agent 365 traces URL/);
+    expect(coreMock.getIDToken).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("rejects metrics_url, sovereign clouds and unknown targets", async () => {
+    vi.stubEnv("GH_AW_OTLP_ENDPOINTS", JSON.stringify([{ url: route, metrics_url: "https://example.ingest.monitor.azure.com/metrics" }]));
+    await expect(main()).rejects.toThrow("metrics_url is not supported by agent365");
+    vi.stubEnv("GH_AW_OTLP_ENDPOINTS", JSON.stringify([{ url: route }]));
+    vi.stubEnv("GH_AW_OTLP_AZURE_CLOUD", "usgovernment");
+    await expect(main()).rejects.toThrow("must be public for agent365");
+    vi.stubEnv("GH_AW_OTLP_AZURE_CLOUD", "");
+    vi.stubEnv("GH_AW_OTLP_AZURE_TARGET", "custom");
+    await expect(main()).rejects.toThrow("GH_AW_OTLP_AZURE_TARGET must be azure-monitor or agent365");
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("keeps the Azure Monitor default when the target is unset", async () => {
+    vi.stubEnv("GH_AW_OTLP_AZURE_TARGET", "");
+    await expect(main()).rejects.toThrow(/^Azure Monitor workload identity unavailable: .*Azure Monitor ingestion URL/);
+    vi.stubEnv("GH_AW_OTLP_ENDPOINTS", defaults.GH_AW_OTLP_ENDPOINTS);
+    await expect(main()).resolves.toBe("access-token");
+    expect(Object.fromEntries(vi.mocked(fetch).mock.calls[0][1].body).scope).toBe("https://monitor.azure.com/.default");
+  });
+
+  describe("with an Entra Agent ID", () => {
+    const agent = "00000000-0000-0000-0000-000000000003";
+    const agentRoute = route.replace(`agents/${client}`, `agents/${agent}`);
+    beforeEach(() => {
+      vi.stubEnv("GH_AW_OTLP_AZURE_AGENT_ID", agent);
+      vi.stubEnv("GH_AW_OTLP_ENDPOINTS", JSON.stringify([{ url: agentRoute }]));
+      vi.mocked(fetch).mockImplementation(async (_url, options) => json({ access_token: Object.fromEntries(options.body).client_id === client ? "blueprint-token" : "agent-token", token_type: "Bearer" }));
+    });
+
+    it("exchanges through the blueprint for an agent identity token", async () => {
+      await expect(main()).resolves.toBe("agent-token");
+      const [first, second] = vi.mocked(fetch).mock.calls.map(call => Object.fromEntries(call[1].body));
+      expect(first).toMatchObject({ client_id: client, scope: "api://AzureADTokenExchange/.default", fmi_path: agent, client_assertion: "oidc-assertion" });
+      expect(second).toMatchObject({ client_id: agent, scope: "9b975845-388f-4429-889e-eab1ef63949c/.default", client_assertion: "blueprint-token" });
+      expect(second.fmi_path).toBeUndefined();
+      expect(coreMock.setSecret).toHaveBeenCalledWith("blueprint-token");
+      expect(coreMock.setOutput).toHaveBeenCalledExactlyOnceWith("token", "agent-token");
+    });
+
+    it.each([
+      ["a route for the blueprint", () => vi.stubEnv("GH_AW_OTLP_ENDPOINTS", JSON.stringify([{ url: route }])), /Agent 365 traces URL/],
+      ["an agent equal to the client", () => vi.stubEnv("GH_AW_OTLP_AZURE_AGENT_ID", client), /must be a UUID that differs/],
+      ["a non-UUID agent", () => vi.stubEnv("GH_AW_OTLP_AZURE_AGENT_ID", "agent"), /Agent 365 traces URL|must be a UUID/],
+      ["the Azure Monitor target", () => vi.stubEnv("GH_AW_OTLP_AZURE_TARGET", ""), /requires the agent365 target/],
+    ])("fails closed for %s", async (_label, configure, message) => {
+      configure();
+      await expect(main()).rejects.toThrow(message);
+      expect(fetch).not.toHaveBeenCalled();
+    });
   });
 });

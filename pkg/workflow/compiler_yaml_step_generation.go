@@ -175,6 +175,12 @@ func (c *Compiler) generateOTLPOIDCMintStep(data *WorkflowData) []string { //nol
 		lines = append(lines, formatYAMLEnv("          ", "GH_AW_OTLP_AZURE_TENANT_ID", workloadIdentity.AzureTenantID))
 		lines = append(lines, formatYAMLEnv("          ", "GH_AW_OTLP_AZURE_CLIENT_ID", workloadIdentity.AzureClientID))
 		lines = append(lines, formatYAMLEnv("          ", "GH_AW_OTLP_AZURE_CLOUD", workloadIdentity.AzureCloud))
+		if target := strings.TrimSpace(workloadIdentity.AzureTarget); target != "" {
+			lines = append(lines, formatYAMLEnv("          ", "GH_AW_OTLP_AZURE_TARGET", target))
+		}
+		if agentID := strings.TrimSpace(workloadIdentity.AzureAgentID); agentID != "" {
+			lines = append(lines, formatYAMLEnv("          ", "GH_AW_OTLP_AZURE_AGENT_ID", agentID))
+		}
 		lines = append(lines, formatYAMLEnv("          ", "GH_AW_OTLP_WIF_AUDIENCE", workloadIdentity.Audience))
 		lines = append(lines, "        with:\n", "          script: |\n")
 		return append(lines, FormatJavaScriptForYAML(getExchangeOTLPAzureWorkloadIdentityScript())...)

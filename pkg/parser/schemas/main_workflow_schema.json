@@ -14347,6 +14347,16 @@
                       "pattern": "^\\$\\{\\{.*\\}\\}$"
                     }
                   ]
+                },
+                "azure-target": {
+                  "type": "string",
+                  "enum": ["azure-monitor", "agent365"],
+                  "description": "Azure ingestion target preset. Each preset pins both the allowed endpoint host and the Entra token scope. azure-monitor (default) requires *.ingest.monitor.azure.* endpoints. agent365 requires the Microsoft Agent 365 traces route https://agent365.svc.cloud.microsoft/observabilityService/tenants/<tenant-id>/otlp/agents/<agent-id>/traces?api-version=1, public cloud only, traces only; spans sent there are shaped to the Agent 365 contract."
+                },
+                "azure-agent-id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Optional Microsoft Entra Agent ID agent identity for azure-target agent365. azure-client-id is then the agent identity blueprint, tokens are issued to this agent identity, and the Agent 365 route <agent-id> must equal it. Accepts a UUID or a GitHub Actions expression."
                 }
               },
               "allOf": [
@@ -14370,6 +14380,31 @@
                   },
                   "then": {
                     "required": ["azure-tenant-id", "azure-client-id"]
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "azure-target": { "const": "agent365" }
+                    },
+                    "required": ["azure-target"]
+                  },
+                  "then": {
+                    "properties": {
+                      "provider": { "const": "azure" },
+                      "azure-cloud": { "const": "public" }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "required": ["azure-agent-id"]
+                  },
+                  "then": {
+                    "required": ["azure-target"],
+                    "properties": {
+                      "azure-target": { "const": "agent365" }
+                    }
                   }
                 }
               ],

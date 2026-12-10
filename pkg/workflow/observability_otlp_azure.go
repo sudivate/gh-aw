@@ -21,6 +21,27 @@ var otlpAzureClouds = map[string]otlpAzureCloudConfig{
 	"china":        {domain: "monitor.azure.cn", authority: "login.chinacloudapi.cn"},
 }
 
+// Azure workload identity target presets. Each preset pins both the ingestion host
+// (validated here) and the Entra token scope (applied by
+// exchange_otlp_azure_workload_identity.cjs); a scope is never configurable on its own.
+const (
+	otlpAzureTargetMonitor  = "azure-monitor"
+	otlpAzureTargetAgent365 = "agent365"
+	// otlpAgent365Host is the Microsoft Agent 365 observability ingestion host, used with
+	// the S2S traces route and the 9b975845-388f-4429-889e-eab1ef63949c/.default scope, per
+	// https://learn.microsoft.com/microsoft-agent-365/developer/direct-open-telemetry-integration
+	// Agent 365 is available only in the public cloud.
+	otlpAgent365Host        = "agent365.svc.cloud.microsoft"
+	otlpAgent365ExampleURL  = "https://" + otlpAgent365Host + "/observabilityService/tenants/<tenant-id>/otlp/agents/<client-id>/traces?api-version=1"
+	otlpAgent365TargetField = "observability.otlp.workload-identity.azure-target"
+)
+
+var otlpAgent365TracesPath = regexp.MustCompile(`^/observabilityService/tenants/([^/]+)/otlp/agents/([^/]+)/traces$`)
+
+func otlpAzureTargetIsAgent365(identity *OTLPWorkloadIdentityConfig) bool {
+	return strings.EqualFold(strings.TrimSpace(identity.AzureTarget), otlpAzureTargetAgent365)
+}
+
 func otlpAzureCloud(identity *OTLPWorkloadIdentityConfig) string {
 	cloud := strings.TrimSpace(identity.AzureCloud)
 	if cloud == "" {
@@ -96,6 +117,42 @@ func otlpSecureURL(raw string, azureDomain string) bool {
 	return true
 }
 
+// otlpAgent365URL reports whether raw is a loopback collector or the Agent 365 S2S
+// traces route on the pinned host. Static tenant and client IDs must match the route
+// because the service requires them to match the token; expressions are checked at runtime.
+func otlpAgent365URL(raw, tenantID, clientID string) bool {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	if host := u.Hostname(); strings.EqualFold(host, "localhost") || host == "127.0.0.1" || host == "::1" {
+		return otlpSecureURL(raw, otlpAgent365Host)
+	}
+	if len(raw) > 8192 || strings.ContainsAny(raw, "\\#@") || strings.ContainsFunc(raw, func(r rune) bool { return unicode.IsSpace(r) || r < 0x20 || r == 0x7f }) {
+		return false
+	}
+	rest, ok := strings.CutPrefix(strings.ToLower(raw), "https://")
+	if !ok || u.Opaque != "" {
+		return false
+	}
+	authority, _, _ := strings.Cut(rest, "/")
+	authority, _, _ = strings.Cut(authority, "?")
+	if authority != otlpAgent365Host && authority != otlpAgent365Host+":443" {
+		return false
+	}
+	match := otlpAgent365TracesPath.FindStringSubmatch(u.EscapedPath())
+	if match == nil {
+		return false
+	}
+	for i, want := range []string{tenantID, clientID} {
+		want = strings.TrimSpace(want)
+		if !otlpAzureUUID.MatchString(match[i+1]) || (!otlpDeferred(want) && !strings.EqualFold(match[i+1], want)) {
+			return false
+		}
+	}
+	return true
+}
+
 func otlpEndpointField(data *WorkflowData, index int, metrics bool) string {
 	obs, _ := data.RawFrontmatter["observability"].(map[string]any)
 	otlp, _ := obs["otlp"].(map[string]any)
@@ -147,6 +204,23 @@ func validateOTLPAzureWorkloadIdentity(data *WorkflowData, identity *OTLPWorkloa
 		}
 	}
 	cloudName := otlpAzureCloud(identity)
+	if target := strings.ToLower(strings.TrimSpace(identity.AzureTarget)); target != "" && target != otlpAzureTargetMonitor && target != otlpAzureTargetAgent365 {
+		return errors.New(otlpAgent365TargetField + " must be azure-monitor or agent365")
+	}
+	if agentID := strings.TrimSpace(identity.AzureAgentID); agentID != "" {
+		if !otlpAzureTargetIsAgent365(identity) {
+			return errors.New("observability.otlp.workload-identity.azure-agent-id requires azure-target: agent365")
+		}
+		if !otlpDeferred(agentID) && !otlpAzureUUID.MatchString(agentID) {
+			return errors.New("observability.otlp.workload-identity.azure-agent-id must be a UUID or a GitHub Actions expression; example: azure-agent-id: ${{ vars.AZURE_AGENT_ID }}")
+		}
+		if strings.EqualFold(agentID, strings.TrimSpace(identity.AzureClientID)) {
+			return errors.New("observability.otlp.workload-identity.azure-agent-id must differ from azure-client-id, which is the agent identity blueprint")
+		}
+	}
+	if otlpAzureTargetIsAgent365(identity) {
+		return validateOTLPAgent365Endpoints(data, identity, cloudName)
+	}
 	cloud, known := otlpAzureClouds[cloudName]
 	if !known && !otlpDeferred(cloudName) {
 		return errors.New("observability.otlp.workload-identity.azure-cloud must be public, usgovernment, or china")
@@ -162,4 +236,33 @@ func validateOTLPAzureWorkloadIdentity(data *WorkflowData, identity *OTLPWorkloa
 		}
 	}
 	return nil
+}
+
+func validateOTLPAgent365Endpoints(data *WorkflowData, identity *OTLPWorkloadIdentityConfig, cloudName string) error {
+	if cloudName != "public" {
+		return errors.New(otlpAgent365TargetField + " agent365 requires azure-cloud to be omitted or public; Agent 365 is available only in the public cloud")
+	}
+	agentID := identity.AzureClientID
+	if strings.TrimSpace(identity.AzureAgentID) != "" {
+		agentID = identity.AzureAgentID
+	}
+	for i, entry := range collectAllOTLPEndpoints(data.RawFrontmatter) {
+		if entry.MetricsURL != "" {
+			return fmt.Errorf("%s is not supported with %s agent365; Agent 365 ingests traces only", otlpEndpointField(data, i, true), otlpAgent365TargetField)
+		}
+		if entry.URL != "" && !otlpDeferred(entry.URL) && !otlpAgent365URL(entry.URL, identity.AzureTenantID, agentID) {
+			return fmt.Errorf("%s (host: %s) must be the Agent 365 traces route for the configured azure-tenant-id and agent (azure-agent-id, or azure-client-id when it is unset), or HTTP/HTTPS on loopback; example: %s", otlpEndpointField(data, i, false), otlpSafeEndpointHost(entry.URL), otlpAgent365ExampleURL)
+		}
+	}
+	return nil
+}
+
+// buildOTLPAgent365EnvLines returns workflow env: lines for Agent 365 span shaping.
+// With Entra Agent ID, azure-client-id is the agent identity blueprint.
+func buildOTLPAgent365EnvLines(workflowData *WorkflowData, existingEnv string) string {
+	identity := getOTLPWorkloadIdentity(workflowData.ParsedFrontmatter, workflowData.RawFrontmatter)
+	if identity == nil || !otlpAzureTargetIsAgent365(identity) || strings.TrimSpace(identity.AzureAgentID) == "" || workflowEnvHasKey(existingEnv, "GH_AW_OTLP_AGENT365_BLUEPRINT_ID") {
+		return ""
+	}
+	return "\n" + strings.TrimSuffix(formatYAMLEnv("  ", "GH_AW_OTLP_AGENT365_BLUEPRINT_ID", strings.TrimSpace(identity.AzureClientID)), "\n")
 }

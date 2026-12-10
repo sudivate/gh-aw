@@ -6,6 +6,10 @@
  * GH_AW_OTLP_AZURE_TENANT_ID and GH_AW_OTLP_AZURE_CLIENT_ID are Entra UUIDs.
  * GH_AW_OTLP_AZURE_CLOUD defaults to public and determines the Monitor scope.
  * GH_AW_OTLP_WIF_AUDIENCE defaults to api://AzureADTokenExchange.
+ * GH_AW_OTLP_AZURE_TARGET selects a preset that pins both the ingestion host and
+ * the token scope: azure-monitor (default) or agent365.
+ * GH_AW_OTLP_AZURE_AGENT_ID (agent365 only) is an Entra Agent ID agent identity;
+ * the client ID is then its blueprint and the agent ID is the URL {agentId}.
  * GH_AW_OTLP_ENDPOINTS must contain only approved destinations.
  */
 
@@ -14,16 +18,26 @@ const CLOUDS = {
   usgovernment: { authority: "login.microsoftonline.us", monitor: "monitor.azure.us" },
   china: { authority: "login.chinacloudapi.cn", monitor: "monitor.azure.cn" },
 };
+// Agent 365 observability S2S ingestion route and Entra resource, as documented in
+// https://learn.microsoft.com/microsoft-agent-365/developer/direct-open-telemetry-integration
+// Agent 365 is available only in the public cloud.
+const AGENT365 = {
+  host: "agent365.svc.cloud.microsoft",
+  scope: "9b975845-388f-4429-889e-eab1ef63949c/.default",
+  path: /^\/observabilityService\/tenants\/([^/]+)\/otlp\/agents\/([^/]+)\/traces$/u,
+};
 const DEFAULT_AUDIENCE = "api://AzureADTokenExchange";
 const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/iu;
 const BEARER = /^[A-Za-z0-9._~+/-]+=*$/u;
 const childProcess = require("node:child_process");
-const failure = reason => new Error(`Azure Monitor workload identity unavailable: ${reason}`);
+let label = "Azure Monitor";
+const failure = reason => new Error(`${label} workload identity unavailable: ${reason}`);
 const validToken = value => typeof value === "string" && value.length > 0 && value.length <= 16384 && BEARER.test(value);
 
-/** @param {unknown} value @param {string} monitor @param {string} setting */
-function validateEndpoint(value, monitor, setting) {
-  const invalid = () => failure(`${setting} must be an HTTPS Azure Monitor ingestion URL or HTTP(S) loopback URL`);
+/** @param {unknown} value @param {string} monitor @param {string} setting @param {{ tenant: string, client: string } | null} [agent365] */
+function validateEndpoint(value, monitor, setting, agent365 = null) {
+  const kind = agent365 ? "Agent 365 traces URL for the configured tenant and client" : "Azure Monitor ingestion URL";
+  const invalid = () => failure(`${setting} must be an HTTPS ${kind} or HTTP(S) loopback URL`);
   if (typeof value !== "string" || value.length > 8192 || /[\s\\#\x00-\x1f\x7f]/u.test(value)) throw invalid();
   let url;
   try {
@@ -38,6 +52,11 @@ function validateEndpoint(value, monitor, setting) {
   if (!authority || authority.includes("@")) throw invalid();
   const loopback = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]+)?$/iu.test(authority);
   if (loopback && (url.protocol === "http:" || url.protocol === "https:")) return;
+  if (agent365) {
+    const ids = url.protocol === "https:" && !url.port && url.hostname === AGENT365.host && /^[a-z0-9.-]+(?::443)?$/iu.test(authority) ? AGENT365.path.exec(url.pathname) : null;
+    if (!ids || ids[1].toLowerCase() !== agent365.tenant.toLowerCase() || ids[2].toLowerCase() !== agent365.client.toLowerCase()) throw invalid();
+    return;
+  }
   const suffix = `.ingest.${monitor}`;
   if (url.protocol !== "https:" || url.port || !url.hostname.endsWith(suffix)) throw invalid();
   const prefix = url.hostname.slice(0, -suffix.length);
@@ -54,12 +73,24 @@ function azureLogsURL(endpoint) {
 }
 
 function configuration(env) {
+  const target = (env.GH_AW_OTLP_AZURE_TARGET || "").trim().toLowerCase() || "azure-monitor";
+  label = target === "agent365" ? "Agent 365" : "Azure Monitor";
+  if (target !== "azure-monitor" && target !== "agent365") throw failure("GH_AW_OTLP_AZURE_TARGET must be azure-monitor or agent365");
   const cloud = (env.GH_AW_OTLP_AZURE_CLOUD || "").trim().toLowerCase() || "public";
   if (!Object.hasOwn(CLOUDS, cloud)) throw failure("GH_AW_OTLP_AZURE_CLOUD must be public, usgovernment, or china");
+  if (target === "agent365" && cloud !== "public") throw failure("GH_AW_OTLP_AZURE_CLOUD must be public for agent365");
   const { authority, monitor } = CLOUDS[cloud];
   const tenant = env.GH_AW_OTLP_AZURE_TENANT_ID;
   const client = env.GH_AW_OTLP_AZURE_CLIENT_ID;
-  const scope = `https://${monitor}/.default`;
+  // Optional Entra Agent ID: the client is an agent identity blueprint and the
+  // token is issued to this agent identity, which must be the URL {agentId}.
+  const agent = (env.GH_AW_OTLP_AZURE_AGENT_ID || "").trim();
+  if (agent && target !== "agent365") throw failure("GH_AW_OTLP_AZURE_AGENT_ID requires the agent365 target");
+  if (agent && (!UUID.test(agent) || agent.toLowerCase() === String(client || "").toLowerCase())) throw failure("GH_AW_OTLP_AZURE_AGENT_ID must be a UUID that differs from the client ID");
+  const scope = target === "agent365" ? AGENT365.scope : `https://${monitor}/.default`;
+  const agent365 = target === "agent365" ? { tenant: String(tenant || ""), client: agent || String(client || "") } : null;
+  /** @param {unknown} value @param {string} setting */
+  const check = (value, setting) => validateEndpoint(value, monitor, setting, agent365);
   const audience = env.GH_AW_OTLP_WIF_AUDIENCE || DEFAULT_AUDIENCE;
   const ignoreMissing = (env.GH_AW_OTLP_IF_MISSING || "").trim().toLowerCase() === "ignore";
   let endpoints;
@@ -74,12 +105,14 @@ function configuration(env) {
     const setting = `GH_AW_OTLP_ENDPOINTS[${index}]`;
     if (!endpoint || typeof endpoint !== "object" || Array.isArray(endpoint)) throw failure(`${setting} must be an object`);
     const missing = typeof endpoint.url === "string" && !endpoint.url.trim();
+    // Agent 365 ingests traces only, so a separate metrics destination is never approved.
+    if (agent365 && Object.hasOwn(endpoint, "metrics_url")) throw failure(`${setting}.metrics_url is not supported by agent365`);
     if (missing && ignoreMissing) {
-      if (Object.hasOwn(endpoint, "metrics_url")) validateEndpoint(endpoint.metrics_url, monitor, `${setting}.metrics_url`);
+      if (Object.hasOwn(endpoint, "metrics_url")) check(endpoint.metrics_url, `${setting}.metrics_url`);
       continue;
     }
-    validateEndpoint(endpoint.url, monitor, `${setting}.url`);
-    if (Object.hasOwn(endpoint, "metrics_url")) validateEndpoint(endpoint.metrics_url, monitor, `${setting}.metrics_url`);
+    check(endpoint.url, `${setting}.url`);
+    if (Object.hasOwn(endpoint, "metrics_url")) check(endpoint.metrics_url, `${setting}.metrics_url`);
     configured.push(endpoint);
   }
   /** @type {Array<[string, string[]]>} */
@@ -93,7 +126,7 @@ function configuration(env) {
   for (const [name, allowed] of overrides) {
     const value = env[name];
     if (!value) continue;
-    validateEndpoint(value, monitor, name);
+    check(value, name);
     if (!allowed.includes(value)) throw failure(`${name} does not match a configured destination`);
   }
   if (configured.length === 0) {
@@ -103,7 +136,7 @@ function configuration(env) {
   if (!UUID.test(tenant || "")) throw failure("GH_AW_OTLP_AZURE_TENANT_ID must be a UUID");
   if (!UUID.test(client || "")) throw failure("GH_AW_OTLP_AZURE_CLIENT_ID must be a UUID");
   if (audience.length > 2048 || /[\s\x00-\x1f\x7f]/u.test(audience)) throw failure("GH_AW_OTLP_WIF_AUDIENCE is invalid");
-  return { authority, tenant, client, scope, audience };
+  return { authority, tenant, client, agent, scope, audience };
 }
 
 async function exchange(url, body) {
@@ -173,7 +206,7 @@ async function exchange(url, body) {
 async function main() {
   const config = configuration(process.env);
   if (!config) return;
-  const { authority, tenant, client, scope, audience } = config;
+  const { authority, tenant, client, agent, scope, audience } = config;
   let assertion;
   try {
     assertion = await core.getIDToken(audience);
@@ -183,25 +216,34 @@ async function main() {
   if (!validToken(assertion)) throw failure("GitHub OIDC assertion is invalid");
   core.setSecret(assertion);
 
-  const body = new URLSearchParams({
-    client_id: client,
-    scope,
-    grant_type: "client_credentials",
-    client_assertion_type: "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
-    client_assertion: assertion,
-  });
-  const responseBody = await exchange(`https://${authority}/${tenant}/oauth2/v2.0/token`, body);
-  let result;
-  try {
-    result = JSON.parse(responseBody);
-  } catch {
-    throw failure("Entra response is not valid JSON");
-  }
-  if (!validToken(result?.access_token)) throw failure("Entra response has an invalid access token");
-  core.setSecret(result.access_token);
-  if (typeof result.token_type !== "string" || result.token_type.toLowerCase() !== "bearer") throw failure("Entra response has an invalid token type");
-  core.setOutput("token", result.access_token);
-  return result.access_token;
+  /** @param {string} clientID @param {string} resource @param {string} clientAssertion @param {Record<string, string>} [extra] */
+  const grant = async (clientID, resource, clientAssertion, extra = {}) => {
+    const body = new URLSearchParams({
+      client_id: clientID,
+      scope: resource,
+      grant_type: "client_credentials",
+      client_assertion_type: "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
+      client_assertion: clientAssertion,
+      ...extra,
+    });
+    const responseBody = await exchange(`https://${authority}/${tenant}/oauth2/v2.0/token`, body);
+    let result;
+    try {
+      result = JSON.parse(responseBody);
+    } catch {
+      throw failure("Entra response is not valid JSON");
+    }
+    if (!validToken(result?.access_token)) throw failure("Entra response has an invalid access token");
+    core.setSecret(result.access_token);
+    if (typeof result.token_type !== "string" || result.token_type.toLowerCase() !== "bearer") throw failure("Entra response has an invalid token type");
+    return result.access_token;
+  };
+
+  // Entra Agent ID: the blueprint exchanges the GitHub assertion for a token
+  // scoped to the agent identity (fmi_path), which then requests the resource.
+  const token = agent ? await grant(agent, scope, await grant(client, "api://AzureADTokenExchange/.default", assertion, { fmi_path: agent })) : await grant(client, scope, assertion);
+  core.setOutput("token", token);
+  return token;
 }
 
 if (typeof module !== "undefined" && module.exports) {

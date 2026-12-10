@@ -2792,6 +2792,19 @@ func TestValidateMainWorkflowFrontmatterWithSchemaAndLocation_OTLPMetricsAndAzur
 	}
 	delete(workloadIdentity, "azure-scope")
 
+	workloadIdentity["azure-agent-id"] = "${{ vars.AZURE_AGENT_ID }}"
+	err = ValidateMainWorkflowFrontmatterWithSchemaAndLocation(frontmatter, "otlp-azure-agent-id-without-agent365-schema-test.md")
+	if err == nil {
+		t.Fatal("expected azure-agent-id without azure-target agent365 to fail schema validation")
+	}
+	workloadIdentity["azure-target"] = "agent365"
+	workloadIdentity["azure-cloud"] = "public"
+	err = ValidateMainWorkflowFrontmatterWithSchemaAndLocation(frontmatter, "otlp-azure-agent-id-schema-test.md")
+	if err != nil {
+		t.Fatalf("expected azure-agent-id with azure-target agent365 to pass schema validation, got: %v", err)
+	}
+	delete(workloadIdentity, "azure-agent-id")
+	delete(workloadIdentity, "azure-target")
 	delete(workloadIdentity, "azure-client-id")
 	err = ValidateMainWorkflowFrontmatterWithSchemaAndLocation(frontmatter, "/tmp/gh-aw/otlp-azure-missing-client-id-schema-test.md")
 	if err == nil {
