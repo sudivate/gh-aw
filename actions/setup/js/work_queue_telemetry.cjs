@@ -6,7 +6,7 @@ const { createHash } = require("node:crypto");
 const { queueControlErrorCode } = require("./work_queue_logging.cjs");
 
 /** @typedef {Record<string, string | number | boolean>} Attributes */
-/** @type {AsyncLocalStorage<{attributes: Attributes, snapshot?: {state: object}}>} */
+/** @type {AsyncLocalStorage<{attributes: Attributes, snapshot?: {state: object}, commits?: any[]}>} */
 const activeOperation = new AsyncLocalStorage();
 const PREFIX = "gh-aw.work_queue.";
 const OUTCOMES = new Set(["started", "launch_failed", "bound", "released", "settled", "blocked"]);
@@ -35,6 +35,84 @@ function snapshotAttributes(state) {
   return attributes;
 }
 
+const METRIC = "gh_aw.work_queue.";
+const WORK_STATES = ["available", "claimed", "completed", "cancelled"];
+const BUSY_DISPATCH_STATES = ["reserved", "started", "bound"];
+const SETTLEMENTS = { Completion: "completed", ClaimCancellation: "cancelled", Release: "released" };
+// Seconds; queue waits and worker runs span seconds to hours.
+const DURATION_BUCKETS = [5, 15, 30, 60, 120, 300, 600, 1800, 3600, 7200, 14400];
+const REASON_RE = /^[a-z][a-z0-9_]{0,63}$/;
+
+/** Commit times retained since the last checkpoint; earlier history has no time. */
+function commitTimes(state) {
+  const base = state.commits - state.transactions.length;
+  const byOrdinal = new Map(state.transactions.map((commit, index) => [base + index, commit.at]));
+  const byId = new Map(state.transactions.map(commit => [commit.id, commit.at]));
+  return { workAt: work => byOrdinal.get(work.position?.commit), commitAt: id => byId.get(id) };
+}
+
+/**
+ * Bounded-cardinality queue health metrics derived from a committed projection and the
+ * commits this operation published. `at` is informational only; it never drives a decision.
+ * @param {any} state
+ * @param {any[]} commits Commits newly published by this operation (not recovered).
+ * @param {{pools: Record<string, {concurrency: number}>} | null} policy
+ * @param {number} now
+ * @returns {Array<{name: string, value: number, options: {type: "gauge" | "counter" | "histogram", unit: string, attributes: Record<string, string>, buckets?: number[]}}>}
+ */
+function queueMetrics(state, commits, policy, now) {
+  const metrics = [];
+  const gauge = (name, value, unit, attributes) => metrics.push({ name: METRIC + name, value, options: { type: "gauge", unit, attributes } });
+  const { workAt, commitAt } = commitTimes(state);
+  const pools = new Set(Object.keys(policy?.pools || {}));
+  for (const work of state.works.values()) pools.add(work.pool);
+  for (const pool of pools) {
+    const works = [...state.works.values()].filter(work => work.pool === pool);
+    for (const workState of WORK_STATES) gauge("work", works.filter(work => work.state === workState).length, "{work}", { pool, state: workState });
+    const dispatches = [...state.dispatches.values()].filter(dispatch => dispatch.pool === pool);
+    for (const dispatchState of BUSY_DISPATCH_STATES) gauge("dispatches", dispatches.filter(dispatch => dispatch.state === dispatchState).length, "{dispatch}", { pool, state: dispatchState });
+    const concurrency = policy?.pools?.[pool]?.concurrency;
+    if (Number.isSafeInteger(concurrency)) gauge("capacity", concurrency, "{dispatch}", { pool });
+    const ages = works
+      .filter(work => work.state === "available")
+      .map(workAt)
+      .filter(Number.isFinite);
+    gauge("oldest_available.age", ages.length ? Math.max(0, (now - Math.min(...ages)) / 1000) : 0, "s", { pool });
+  }
+  for (const commit of commits) {
+    for (const operation of commit.operations || []) {
+      if (!TRANSITIONS.has(operation.kind)) continue;
+      const claim = operation.claim_id ? state.claims.get(operation.claim_id) : undefined;
+      const dispatch = operation.dispatch_id ? state.dispatches.get(operation.dispatch_id) : undefined;
+      const work = state.works.get(operation.work_id ?? claim?.work_id ?? (dispatch ? state.claims.get(dispatch.claims[0])?.work_id : undefined));
+      const pool = operation.pool ?? work?.pool ?? dispatch?.pool ?? "unknown";
+      const reason = typeof operation.reason === "string" && REASON_RE.test(operation.reason) ? operation.reason : "none";
+      metrics.push({ name: `${METRIC}transitions`, value: 1, options: { type: "counter", unit: "{transition}", attributes: { kind: operation.kind, pool, reason } } });
+      if (operation.kind === "Claim" && work && Number.isFinite(workAt(work))) {
+        metrics.push({ name: `${METRIC}wait.duration`, value: Math.max(0, (commit.at - workAt(work)) / 1000), options: { type: "histogram", unit: "s", attributes: { pool }, buckets: DURATION_BUCKETS } });
+      }
+      const settled = operation.kind === "Release" ? (dispatch ? state.claims.get(dispatch.claims[0]) : undefined) : claim;
+      const claimedAt = settled ? commitAt(settled.commit_id) : undefined;
+      if (Object.hasOwn(SETTLEMENTS, operation.kind) && Number.isFinite(claimedAt)) {
+        metrics.push({
+          name: `${METRIC}service.duration`,
+          value: Math.max(0, (commit.at - claimedAt) / 1000),
+          options: { type: "histogram", unit: "s", attributes: { pool, outcome: SETTLEMENTS[operation.kind] }, buckets: DURATION_BUCKETS },
+        });
+      }
+    }
+  }
+  return metrics;
+}
+
+function readPolicy() {
+  try {
+    return require("./work_queue_policy.cjs").readWorkQueuePolicyEnv();
+  } catch {
+    return null;
+  }
+}
+
 function increment(current, key, amount = 1) {
   const name = `${PREFIX}${key}`;
   current.attributes[name] = Number(current.attributes[name] || 0) + amount;
@@ -55,12 +133,15 @@ function captureResult(current, result) {
   if (result?.state?.works instanceof Map) current.snapshot = { state: result.state };
   if (result?.committed === true && result.recovered !== true) {
     increment(current, "publication.commits");
+    if (result.commit) current.commits = [...(current.commits || []), result.commit];
     for (const operation of result.commit?.operations || []) {
       if (TRANSITIONS.has(operation.kind)) increment(current, `committed.${operation.kind}`);
     }
   }
   if (result?.recovered === true) increment(current, "publication.recovered");
   if (REQUESTS.has(result?.commit?.request?.kind)) current.attributes[`${PREFIX}request.kind`] = result.commit.request.kind;
+  const pool = result?.commit?.request?.parameters?.pool;
+  if (typeof pool === "string" && pool.length <= 64) current.attributes[`${PREFIX}pool`] = pool;
   if (REASONS.has(result?.reason)) current.attributes[`${PREFIX}reason`] = result.reason;
 }
 
@@ -99,7 +180,7 @@ async function observeQueueOperation(operation, options, execute) {
     return result;
   }
   const startMs = Date.now();
-  /** @type {{attributes: Attributes, snapshot?: {state: object}}} */
+  /** @type {{attributes: Attributes, snapshot?: {state: object}, commits?: any[]}} */
   const current = {
     attributes: {
       [`${PREFIX}operation`]: operation,
@@ -134,6 +215,10 @@ async function observeQueueOperation(operation, options, execute) {
           for (const [key, value] of Object.entries(snapshotAttributes(current.snapshot.state))) current.attributes[`${PREFIX}${key}`] = value;
         }
         await require("./otlp.cjs").logSpan(`work_queue.${operation}`, current.attributes, { startMs, endMs, isError });
+        if (current.snapshot) {
+          const { logMetric } = require("./otlp.cjs");
+          for (const metric of queueMetrics(current.snapshot.state, current.commits || [], readPolicy(), endMs)) await logMetric(metric.name, metric.value, metric.options);
+        }
       } catch {
         // Do not expose exporter errors, which can include credentials or URLs.
         console.warn("[work-queue] Telemetry emission failed; queue state and publication are unchanged.");
@@ -142,4 +227,4 @@ async function observeQueueOperation(operation, options, execute) {
   });
 }
 
-module.exports = { observeQueueOperation, publicationAttempt, publicationRecovery, snapshotAttributes };
+module.exports = { observeQueueOperation, publicationAttempt, publicationRecovery, queueMetrics, snapshotAttributes };

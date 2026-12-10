@@ -350,7 +350,25 @@ Attributes use the `gh-aw.work_queue.` prefix. `queue.id` is a SHA-256 digest of
 | `committed.<kind>` | Newly committed `Work`, `Claim`, `Dispatch`, `Bound`, `Completion`, `ClaimCancellation`, `WorkCancellation`, and `Release` operations |
 | `error.type` | Allowlisted error category, never raw provider messages |
 
-These are span attributes, not sampled metrics. Group by `queue.id` and use the latest span; never sum counts across spans. Queue telemetry excludes payloads, effects, and Work, Claim, Dispatch, and request IDs.
+These are span attributes, not sampled metrics. Group by `queue.id` and use the latest span; never sum counts across spans. Queue telemetry excludes payloads, effects, and Work, Claim, Dispatch, and request IDs. Dispatch-next spans also carry `pool`.
+
+### Queue metrics
+
+When [OTLP metrics](/gh-aw/reference/open-telemetry/) are enabled, each observed operation also records per-pool metrics through the custom metric API. Gauges describe the observed ledger. Counters and histograms count only commits that operation published, so recovered retries are not counted twice. Durations use the informational commit time `at`; no scheduling decision reads it.
+
+| Metric | Type | Attributes | Meaning |
+| --- | --- | --- | --- |
+| `gh_aw.work_queue.work` | gauge `{work}` | `pool`, `state` | Work by `available`, `claimed`, `completed`, `cancelled` |
+| `gh_aw.work_queue.dispatches` | gauge `{dispatch}` | `pool`, `state` | Busy Dispatches by `reserved`, `started`, `bound` |
+| `gh_aw.work_queue.capacity` | gauge `{dispatch}` | `pool` | Compiled pool `concurrency` |
+| `gh_aw.work_queue.oldest_available.age` | gauge `s` | `pool` | Age of the oldest available Work admitted since the last checkpoint; `0` when none is known |
+| `gh_aw.work_queue.wait.duration` | histogram `s` | `pool` | Work admission to Claim |
+| `gh_aw.work_queue.service.duration` | histogram `s` | `pool`, `outcome` | Claim to `completed`, `cancelled`, or `released` |
+| `gh_aw.work_queue.transitions` | counter `{transition}` | `kind`, `pool`, `reason` | Committed operations; `reason` is the cancellation or release reason, or `none` |
+
+Utilization is `sum(dispatches) / capacity` per pool. Checkpoints drop older commit times, so ages and waits cover Work admitted after the latest checkpoint.
+
+When the dispatcher has a valid trace, worker launches carry `aw_context` with `otel_trace_id` and `otel_parent_span_id`, so the worker run joins the dispatcher's trace. Claim authority still comes only from `work_queue_assignment`.
 
 ## Diagnostics
 

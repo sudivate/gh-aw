@@ -85,6 +85,31 @@ function stateOf(fake) {
 }
 
 describe("dispatcher controls", () => {
+  it.each([
+    ["c".repeat(32), true],
+    ["", false],
+  ])("joins the worker launch to the dispatcher trace only when one exists (%s)", async (traceId, joined) => {
+    vi.stubEnv("GITHUB_AW_OTEL_TRACE_ID", traceId);
+    vi.stubEnv("GITHUB_AW_OTEL_PARENT_SPAN_ID", "d".repeat(16));
+    try {
+      const fake = h.fakeQueueGitHub(h.ledgerText(h.submit([], [h.work("a")])));
+      const client = lateRunClient(fake, "", 0);
+      stage({ intent_id: "dispatch", kind: "dispatch_next", parameters: { pool: "default", max_claims: 1, max_dispatches: 1 } });
+      const result = await main({ githubClient: fake.githubClient, dispatchClient: client, context: dispatcherContext, core: fakeCore(), policy: policy(), config: CONFIG, intentPath, maxDispatches: 1 });
+      expect(result.success).toBe(true);
+      const [[parameters]] = client.rest.actions.createWorkflowDispatch.mock.calls;
+      if (!joined) {
+        expect(parameters.inputs).not.toHaveProperty("aw_context");
+        return;
+      }
+      const awContext = JSON.parse(parameters.inputs.aw_context);
+      expect(awContext).toMatchObject({ repo: "owner/repo", run_id: "100", workflow_id: DISPATCHER_REF, otel_trace_id: traceId, otel_parent_span_id: "d".repeat(16) });
+      // Claim authority still travels only in the assignment input.
+      expect(awContext).not.toHaveProperty("work_queue_assignment");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
   it("claims and launches one worker per Dispatch up to the pool concurrency, recording a run the Actions API shows only after a 404", async () => {
     const works = ["a", "b", "c", "d"].map(key => h.work(key));
     const fake = h.fakeQueueGitHub(h.ledgerText(h.submit([], works)));

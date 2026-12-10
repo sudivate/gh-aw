@@ -91,6 +91,26 @@ describe("work queue OpenTelemetry", () => {
     expect(warn.mock.calls.flat().join(" ")).not.toContain("secret");
   });
 
+  it("derives per-pool health metrics from commit times without identifiers", () => {
+    const { log } = h.dispatchNext(h.submit([], [h.work("private task a"), h.work("private task b")]), { concurrency: 1 });
+    log[0].at = 1_000;
+    log[1].at = 61_000;
+    const state = replayTransactions(log);
+    const metrics = telemetry.queueMetrics(state, [log[1]], { pools: { default: { concurrency: 2 } } }, 121_000);
+    const value = (name, attributes) => metrics.find(metric => metric.name === `gh_aw.work_queue.${name}` && Object.entries(attributes).every(([key, v]) => metric.options.attributes[key] === v));
+    expect(value("work", { pool: "default", state: "available" }).value).toBe(1);
+    expect(value("work", { pool: "default", state: "claimed" }).value).toBe(1);
+    expect(value("dispatches", { pool: "default", state: "reserved" }).value).toBe(1);
+    expect(value("capacity", { pool: "default" }).value).toBe(2);
+    expect(value("oldest_available.age", { pool: "default" })).toMatchObject({ value: 120, options: { type: "gauge", unit: "s" } });
+    expect(value("wait.duration", { pool: "default" })).toMatchObject({ value: 60, options: { type: "histogram" } });
+    expect(value("transitions", { kind: "Claim", pool: "default", reason: "none" })).toMatchObject({ value: 1, options: { type: "counter" } });
+    const encoded = JSON.stringify(metrics);
+    for (const work of state.works.values()) expect(encoded).not.toContain(work.work_id);
+    // Only commits this operation published become transitions and durations.
+    expect(telemetry.queueMetrics(state, [], null, 121_000).some(metric => metric.options.type !== "gauge")).toBe(false);
+  });
+
   it("summarizes projection counts only", () => {
     const planned = h.dispatchNext(h.submit([], [h.work("a"), h.work("b")]), { concurrency: 1 });
     expect(telemetry.snapshotAttributes(replayTransactions(planned.log))).toEqual({

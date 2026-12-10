@@ -196,6 +196,29 @@ function allowedWorkerWorkflows(config) {
 }
 
 /**
+ * Caller context that joins a worker run to the dispatcher's OpenTelemetry trace.
+ * Omitted when the dispatcher has no valid trace, so launches without OTLP are unchanged.
+ * The worker's Claim authority still comes only from `work_queue_assignment`.
+ * @returns {{aw_context?: string}}
+ */
+function launchTraceContext(context) {
+  const traceId = (process.env.GITHUB_AW_OTEL_TRACE_ID || "").trim().toLowerCase();
+  if (!/^[a-f0-9]{32}$/.test(traceId) || /^0{32}$/.test(traceId)) return {};
+  const spanId = (process.env.GITHUB_AW_OTEL_PARENT_SPAN_ID || "").trim().toLowerCase();
+  return {
+    aw_context: JSON.stringify({
+      repo: `${context.repo.owner}/${context.repo.repo}`,
+      run_id: String(context.runId ?? process.env.GITHUB_RUN_ID ?? ""),
+      run_attempt: String(process.env.GITHUB_RUN_ATTEMPT ?? "1"),
+      workflow_id: process.env.GITHUB_WORKFLOW_REF ?? "",
+      event_type: context.eventName ?? "",
+      otel_trace_id: traceId,
+      otel_parent_span_id: /^[a-f0-9]{16}$/.test(spanId) ? spanId : "",
+    }),
+  };
+}
+
+/**
  * Re-check the resolved workflow against the allowlist, POST the worker launch, and read
  * back the run GitHub created. Record `Dispatch{started}` with that run and its revision,
  * or a `launch_failed` Release (Work returns to the pool) when the launch was refused,
@@ -220,7 +243,7 @@ async function launchDispatch(options, policy, dispatch, allowed) {
       const response = await postQueueDispatch(
         client,
         { ...destination, ref: options.config?.["target-ref"] || process.env.GITHUB_REF || options.context.ref },
-        { work_queue_assignment: JSON.stringify({ version: 5, dispatch_id: dispatchId }) }
+        { work_queue_assignment: JSON.stringify({ version: 5, dispatch_id: dispatchId }), ...launchTraceContext(options.context) }
       );
       launch = await launchedRunEvidence(client, destination, response);
     } catch (error) {
