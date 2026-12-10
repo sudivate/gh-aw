@@ -25630,6 +25630,23 @@ observability:
       # Format 2: string
       azure-cloud: "example-value"
 
+      # Azure ingestion target preset. Each preset pins both the allowed endpoint host
+      # and the Entra token scope. azure-monitor (default) requires
+      # *.ingest.monitor.azure.* endpoints. agent365 requires the Microsoft Agent 365
+      # traces route
+      # https://agent365.svc.cloud.microsoft/observabilityService/tenants/<tenant-id>/otlp/agents/<agent-id>/traces?api-version=1,
+      # public cloud only, traces only; spans sent there are shaped to the Agent 365
+      # contract.
+      # (optional)
+      azure-target: "azure-monitor"
+
+      # Optional Microsoft Entra Agent ID agent identity for azure-target agent365.
+      # azure-client-id is then the agent identity blueprint, tokens are issued to
+      # this agent identity, and the Agent 365 route <agent-id> must equal it.
+      # Accepts a UUID or a GitHub Actions expression.
+      # (optional)
+      azure-agent-id: "example-value"
+
   # Format 2: Disable compiler-managed OTLP configuration, including defaults and
   # imported settings, when set in the main workflow.
   otlp: false

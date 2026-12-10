@@ -21,6 +21,7 @@ const { normalizeHarnessRetryRecord } = require("./harness_retry_record.cjs");
 const { isDurableSessionRecord } = require("./durable_session_record.cjs");
 const { readEvalsNotEvaluatedStatus } = require("./evals_status.cjs");
 const { MAX_OTLP_RESPONSE_BYTES, readOTLPResponse, inspectOTLPResponse, unavailableOTLPResponse } = require("./otlp_response.cjs");
+const { parseAgent365Route, withAgent365APIVersion, shapeAgent365Payload, inspectAgent365Results } = require("./otlp_agent365.cjs");
 const { buildTraceparent, buildServiceRequestHeaders, isValidTraceId, isValidSpanId } = require("./service_correlation.cjs");
 const { genAiServerAddress } = require("./genai_endpoint.cjs");
 const {
@@ -1435,6 +1436,20 @@ async function sendOTLPToAllEndpoints(endpoints, payload, opts = {}) {
 }
 
 /**
+ * Delay requested by a 429/503 `Retry-After` header, capped so exports never
+ * stall a job. Returns undefined when absent or not a delay in seconds.
+ * @param {any} response
+ * @returns {number | undefined}
+ */
+function getRetryAfterMs(response) {
+  const raw = "retryAfter" in response ? response.retryAfter : response.headers?.get?.("retry-after");
+  if (typeof raw !== "string" || !/^\d{1,4}$/.test(raw.trim())) return undefined;
+  return Math.min(Number(raw.trim()) * 1000, MAX_RETRY_AFTER_MS);
+}
+
+const MAX_RETRY_AFTER_MS = 10_000;
+
+/**
  * POST an OTLP payload with automatic retries. Base endpoints gain the signal path;
  * Azure Monitor endpoints are rewritten to the matching signal stream. Redirects
  * are rejected for bearer-authenticated exports to protect credentials.
@@ -1460,6 +1475,10 @@ async function sendOTLPSpan(endpoint, payload, { maxRetries = 2, baseDelayMs = 1
   if (signal === "metrics" && process.env.GH_AW_OTEL_METRICS !== "true") {
     return false;
   }
+  const suffixIndex = endpoint.search(/[?#]/);
+  const base = (suffixIndex < 0 ? endpoint : endpoint.slice(0, suffixIndex)).replace(/\/+$/, "");
+  const agent365Route = exactEndpoint ? null : parseAgent365Route(base);
+  const isAgent365Route = agent365Route !== null;
   const sanitizedPayload = sanitize(payload);
   // Mirror payload locally so it survives even when the collector is unreachable.
   // Callers that already wrote the JSONL mirror pass skipJSONL: true to avoid a
@@ -1468,14 +1487,22 @@ async function sendOTLPSpan(endpoint, payload, { maxRetries = 2, baseDelayMs = 1
     appendToOTLPJSONL(sanitizedPayload);
   }
 
-  const suffixIndex = endpoint.search(/[?#]/);
-  const base = (suffixIndex < 0 ? endpoint : endpoint.slice(0, suffixIndex)).replace(/\/+$/, "");
+  // Agent 365 ingests traces only; other signals stay in the local mirror.
+  if (isAgent365Route && signal !== "traces") {
+    return false;
+  }
   const suffix = suffixIndex < 0 ? "" : endpoint.slice(suffixIndex);
   const signalBase = base.replace(/\/v1\/(?:traces|logs|metrics)$/, "");
   const azureSignal = signal === "metrics" ? "Metrics" : signal === "logs" ? "Logs" : "Traces";
   const isAzureStreamEndpoint = /\/streams\/Microsoft-OTLP-(?:Traces|Logs|Metrics)\/otlp$/.test(signalBase);
   const azureStreamEndpoint = signalBase.replace(/\/streams\/Microsoft-OTLP-(?:Traces|Logs|Metrics)\/otlp$/, () => `/streams/Microsoft-OTLP-${azureSignal}/otlp`);
-  const url = exactEndpoint ? endpoint : isAzureStreamEndpoint ? azureStreamEndpoint + `/v1/${signal}` + suffix : (signal === "traces" ? base + (base.endsWith("/v1/traces") ? "" : "/v1/traces") : signalBase + `/v1/${signal}`) + suffix;
+  const url = isAgent365Route
+    ? withAgent365APIVersion(endpoint)
+    : exactEndpoint
+      ? endpoint
+      : isAzureStreamEndpoint
+        ? azureStreamEndpoint + `/v1/${signal}` + suffix
+        : (signal === "traces" ? base + (base.endsWith("/v1/traces") ? "" : "/v1/traces") : signalBase + `/v1/${signal}`) + suffix;
   // Use headersOverride when explicitly provided (including empty string, which means
   // "this endpoint has no configured headers" in the multi-endpoint fan-out path).
   // Fall back to OTEL_EXPORTER_OTLP_HEADERS only when headersOverride is absent
@@ -1485,16 +1512,30 @@ async function sendOTLPSpan(endpoint, payload, { maxRetries = 2, baseDelayMs = 1
   // Only bearer-authenticated exports reject redirects; uncredentialed exports keep legacy behavior.
   const rejectRedirects = Object.entries(extraHeaders).some(([key, value]) => ["authorization", "x-sentry-auth"].includes(key.toLowerCase()) && /^\s*bearer\s+\S/i.test(value));
   const signalProtocol = process.env[`OTEL_EXPORTER_OTLP_${signal.toUpperCase()}_PROTOCOL`];
-  const protocol = signalProtocol || process.env.OTEL_EXPORTER_OTLP_PROTOCOL || "http/json";
-  /** @type {string | Buffer} */
-  let sanitizedBody;
+  // Agent 365 accepts only OTLP/HTTP+JSON.
+  const protocol = isAgent365Route ? "http/json" : signalProtocol || process.env.OTEL_EXPORTER_OTLP_PROTOCOL || "http/json";
+  /** @type {Array<string | Buffer>} */
+  let bodies;
   try {
-    if (protocol === "http/protobuf") {
+    if (agent365Route) {
+      const shaped = shapeAgent365Payload(sanitizedPayload, agent365Route);
+      if (shaped.oversized) {
+        console.warn(`Agent 365 export skipped ${shaped.oversized} span(s) larger than 1 MB`);
+        recordOTLPExportError({ endpoint, reason: "span exceeds Agent 365 1 MB request limit" });
+      }
+      // Spans without an Agent 365 operation are intentionally not exported.
+      const ops = Object.entries(shaped.operations)
+        .map(([op, n]) => `${op}=${n}`)
+        .join(" ");
+      console.log(`[otlp] Agent 365 export: ${ops || "no spans"}; dropped=${shaped.dropped}`);
+      if (!shaped.bodies.length) return shaped.oversized === 0;
+      bodies = shaped.bodies;
+    } else if (protocol === "http/protobuf") {
       const { encodeOTLPTraceRequest, encodeOTLPLogsRequest, encodeOTLPMetricsRequest } = require("./otlp_protobuf.cjs");
       const encode = signal === "metrics" ? encodeOTLPMetricsRequest : signal === "logs" ? encodeOTLPLogsRequest : encodeOTLPTraceRequest;
-      sanitizedBody = encode(sanitizedPayload);
+      bodies = [encode(sanitizedPayload)];
     } else if (protocol === "http/json") {
-      sanitizedBody = JSON.stringify(sanitizedPayload);
+      bodies = [JSON.stringify(sanitizedPayload)];
     } else {
       throw new Error(`Unsupported OTLP ${signal} protocol; use http/json or http/protobuf`);
     }
@@ -1509,77 +1550,96 @@ async function sendOTLPSpan(endpoint, payload, { maxRetries = 2, baseDelayMs = 1
     if (key.toLowerCase() === "content-type") delete extraHeaders[key];
   }
   const headers = { "Content-Type": protocol === "http/protobuf" ? "application/x-protobuf" : "application/json", ...extraHeaders };
-  for (let attempt = 0; attempt <= maxRetries; attempt++) {
-    if (attempt > 0) {
-      await new Promise(resolve => setTimeout(resolve, baseDelayMs * 2 ** (attempt - 1)));
-    }
-    try {
-      const response = hasProxyConfigured(endpoint)
-        ? sendOTLPViaCurl(url, headers, sanitizedBody, !rejectRedirects)
-        : await fetch(url, {
-            method: "POST",
-            headers,
-            body: sanitizedBody,
-            redirect: rejectRedirects ? "error" : "follow",
-            signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-          });
-      if (response.ok) {
-        let diagnostic;
-        try {
-          const bytes = "responseBody" in response ? response.responseBody : await readOTLPResponse(response.body);
-          const contentType = "contentType" in response ? response.contentType : response.headers?.get("content-type") || "";
-          if ("diagnosticsUnavailable" in response && response.diagnosticsUnavailable) throw new Error("Response unavailable");
-          diagnostic = inspectOTLPResponse(bytes, contentType, protocol, signal);
-        } catch {
-          diagnostic = unavailableOTLPResponse(signal);
-        }
-        if (diagnostic.reason) {
-          console.warn(diagnostic.reason);
-          if (diagnostic.error) recordOTLPExportError({ endpoint, status: response.status, reason: diagnostic.reason });
-        }
-        return diagnostic.error !== true;
-      }
-      const reason = getOTLPExportFailureReason(response);
-      const msg = formatOTLPExportFailureMessage(response, reason);
-      if (response.status === 401 || response.status === 403) {
-        console.warn(`OTLP export authorization failed: ${msg}. Check this collector's configured authorization header and write permissions; unchanged credentials will not be retried.`);
-        recordOTLPExportError({ endpoint, status: response.status, reason });
-        return false;
-      }
-      const hasLocation = "hasLocation" in response ? response.hasLocation : Boolean(response.headers?.get("location"));
-      if (rejectRedirects && [301, 302, 303, 307, 308].includes(response.status) && hasLocation) {
-        console.warn("OTLP export redirect rejected; configure the collector URL directly");
-        recordOTLPExportError({ endpoint, status: response.status, reason: "redirect rejected" });
-        return false;
-      }
-      if (attempt < maxRetries) {
-        console.warn(`OTLP export attempt ${attempt + 1}/${maxRetries + 1} failed: ${msg}, retrying…`);
-      } else {
-        console.warn(`OTLP export failed after ${maxRetries + 1} attempts: ${msg}`);
-        recordOTLPExportError({
-          endpoint,
-          ...(Number.isInteger(response.status) && response.status > 0 ? { status: response.status } : {}),
-          reason,
-        });
-      }
-    } catch (err) {
-      const msg = getErrorMessage(err);
-      const cause = err && typeof err === "object" ? err.cause : undefined;
-      const redirectError = cause && typeof cause === "object" && (cause.code === "ERR_INVALID_REDIRECT" || /^(?:unexpected redirect|redirect mode is error)$/i.test(cause.message || ""));
-      if (rejectRedirects && redirectError) {
-        console.warn("OTLP export redirect rejected; configure the collector URL directly");
-        recordOTLPExportError({ endpoint, reason: "redirect rejected" });
-        return false;
-      }
-      if (attempt < maxRetries) {
-        console.warn(`OTLP export attempt ${attempt + 1}/${maxRetries + 1} error: ${msg}, retrying…`);
-      } else {
-        console.warn(`OTLP export error after ${maxRetries + 1} attempts: ${msg}`);
-        recordOTLPExportError({ endpoint, reason: msg });
-      }
-    }
+  let allSent = true;
+  for (const body of bodies) {
+    if (!(await postOTLPBody(body))) allSent = false;
   }
-  return false;
+  return allSent;
+
+  /**
+   * @param {string | Buffer} sanitizedBody
+   * @returns {Promise<boolean>}
+   */
+  async function postOTLPBody(sanitizedBody) {
+    /** @type {number | undefined} */
+    let retryAfterMs;
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      if (attempt > 0) {
+        await new Promise(resolve => setTimeout(resolve, retryAfterMs ?? baseDelayMs * 2 ** (attempt - 1)));
+      }
+      retryAfterMs = undefined;
+      try {
+        const response = hasProxyConfigured(endpoint)
+          ? sendOTLPViaCurl(url, headers, sanitizedBody, !rejectRedirects)
+          : await fetch(url, {
+              method: "POST",
+              headers,
+              body: sanitizedBody,
+              redirect: rejectRedirects ? "error" : "follow",
+              signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+            });
+        if (response.ok) {
+          let diagnostic;
+          try {
+            const bytes = "responseBody" in response ? response.responseBody : await readOTLPResponse(response.body);
+            const contentType = "contentType" in response ? response.contentType : response.headers?.get("content-type") || "";
+            if ("diagnosticsUnavailable" in response && response.diagnosticsUnavailable) throw new Error("Response unavailable");
+            diagnostic = inspectOTLPResponse(bytes, contentType, protocol, signal);
+            if (isAgent365Route && !diagnostic.error) diagnostic = inspectAgent365Results(bytes);
+          } catch {
+            diagnostic = unavailableOTLPResponse(signal);
+          }
+          if (diagnostic.reason) {
+            console.warn(diagnostic.reason);
+            if (diagnostic.error) recordOTLPExportError({ endpoint, status: response.status, reason: diagnostic.reason });
+          } else if (isAgent365Route) {
+            console.log("[otlp] Agent 365 routed all spans");
+          }
+          return diagnostic.error !== true;
+        }
+        const reason = getOTLPExportFailureReason(response);
+        const msg = formatOTLPExportFailureMessage(response, reason);
+        if (response.status === 401 || response.status === 403) {
+          console.warn(`OTLP export authorization failed: ${msg}. Check this collector's configured authorization header and write permissions; unchanged credentials will not be retried.`);
+          recordOTLPExportError({ endpoint, status: response.status, reason });
+          return false;
+        }
+        const hasLocation = "hasLocation" in response ? response.hasLocation : Boolean(response.headers?.get("location"));
+        if (rejectRedirects && [301, 302, 303, 307, 308].includes(response.status) && hasLocation) {
+          console.warn("OTLP export redirect rejected; configure the collector URL directly");
+          recordOTLPExportError({ endpoint, status: response.status, reason: "redirect rejected" });
+          return false;
+        }
+        if (response.status === 429 || response.status === 503) retryAfterMs = getRetryAfterMs(response);
+        if (attempt < maxRetries) {
+          console.warn(`OTLP export attempt ${attempt + 1}/${maxRetries + 1} failed: ${msg}, retrying…`);
+        } else {
+          console.warn(`OTLP export failed after ${maxRetries + 1} attempts: ${msg}`);
+          recordOTLPExportError({
+            endpoint,
+            ...(Number.isInteger(response.status) && response.status > 0 ? { status: response.status } : {}),
+            reason,
+          });
+        }
+      } catch (err) {
+        const msg = getErrorMessage(err);
+        const cause = err && typeof err === "object" ? err.cause : undefined;
+        const redirectError = cause && typeof cause === "object" && (cause.code === "ERR_INVALID_REDIRECT" || /^(?:unexpected redirect|redirect mode is error)$/i.test(cause.message || ""));
+        if (rejectRedirects && redirectError) {
+          console.warn("OTLP export redirect rejected; configure the collector URL directly");
+          recordOTLPExportError({ endpoint, reason: "redirect rejected" });
+          return false;
+        }
+        if (attempt < maxRetries) {
+          console.warn(`OTLP export attempt ${attempt + 1}/${maxRetries + 1} error: ${msg}, retrying…`);
+        } else {
+          console.warn(`OTLP export error after ${maxRetries + 1} attempts: ${msg}`);
+          recordOTLPExportError({ endpoint, reason: msg });
+        }
+      }
+    }
+    return false;
+  }
 }
 
 // ---------------------------------------------------------------------------

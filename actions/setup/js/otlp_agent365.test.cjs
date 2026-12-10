@@ -1,0 +1,100 @@
+// @ts-check
+import { describe, it, expect } from "vitest";
+import { createRequire } from "module";
+
+const require = createRequire(import.meta.url);
+const { parseAgent365Route, withAgent365APIVersion, shapeAgent365Payload, inspectAgent365Results, AGENT365_MAX_BODY_BYTES } = require("./otlp_agent365.cjs");
+
+const route = { tenantId: "tenant-a", agentId: "agent-a" };
+const env = { GITHUB_RUN_ID: "42", GITHUB_RUN_ATTEMPT: "2", GITHUB_REPOSITORY: "o/r", GH_AW_INFO_WORKFLOW_NAME: "Daily", GH_AW_OTLP_AGENT365_BLUEPRINT_ID: "bp" };
+
+/** @param {any[]} spans */
+const payload = spans => ({ resourceSpans: [{ resource: { attributes: [{ key: "service.name", value: { stringValue: "gh-aw" } }] }, scopeSpans: [{ scope: { name: "gh-aw" }, spans }] }] });
+/** @param {string} id @param {string} [parent] @param {any[]} [attributes] */
+const span = (id, parent, attributes = []) => ({ traceId: "A".repeat(32), spanId: id, ...(parent ? { parentSpanId: parent } : {}), name: id, kind: 1, startTimeUnixNano: 1, endTimeUnixNano: "2", status: { code: 1 }, attributes });
+/** @param {string} body */
+const spansOf = body => JSON.parse(body).resourceSpans.flatMap(/** @param {any} rs */ rs => rs.scopeSpans.flatMap(/** @param {any} ss */ ss => ss.spans));
+/** @param {any} s */
+const attrsOf = s => Object.fromEntries(s.attributes.map(/** @param {any} a */ a => [a.key, a.value]));
+
+describe("parseAgent365Route", () => {
+  it("extracts tenant and agent from S2S and delegated routes only", () => {
+    expect(parseAgent365Route("https://agent365.svc.cloud.microsoft/observabilityService/tenants/t1/otlp/agents/a1/traces")).toEqual({ tenantId: "t1", agentId: "a1" });
+    expect(parseAgent365Route("https://agent365.svc.cloud.microsoft/observability/tenants/t1/otlp/agents/a1/traces")).toEqual({ tenantId: "t1", agentId: "a1" });
+    expect(parseAgent365Route("https://agent365.svc.cloud.microsoft.example/observabilityService/tenants/t1/otlp/agents/a1/traces")).toBeNull();
+  });
+
+  it("forces api-version=1", () => {
+    expect(withAgent365APIVersion("https://agent365.svc.cloud.microsoft/x/traces?api-version=2#f")).toBe("https://agent365.svc.cloud.microsoft/x/traces?api-version=1");
+  });
+});
+
+describe("shapeAgent365Payload", () => {
+  it("maps operations, drops unsupported spans and stamps authoritative run attributes", () => {
+    const input = payload([
+      span("1111111111111111", undefined, [
+        { key: "microsoft.tenant.id", value: { stringValue: "spoofed" } },
+        { key: "gh-aw.count", value: { intValue: 3 } },
+      ]),
+      span("2222222222222222", "1111111111111111", [
+        { key: "gen_ai.operation.name", value: { stringValue: "invoke_agent" } },
+        { key: "gen_ai.request.model", value: { stringValue: "m" } },
+      ]),
+      span("3333333333333333", "1111111111111111", [
+        { key: "gen_ai.tool.name", value: { stringValue: "t" } },
+        { key: "ok", value: { boolValue: true } },
+      ]),
+      span("4444444444444444", "1111111111111111", [{ key: "gh-aw.job.name", value: { stringValue: "conclusion" } }]),
+    ]);
+    const { bodies, dropped, operations } = shapeAgent365Payload(input, route, env);
+    expect(dropped).toBe(1);
+    expect(operations).toEqual({ invoke_agent: 1, chat: 1, execute_tool: 1 });
+    expect(bodies).toHaveLength(1);
+    const spans = spansOf(bodies[0]);
+    expect(spans.map(s => attrsOf(s)["gen_ai.operation.name"].stringValue)).toEqual(["invoke_agent", "chat", "execute_tool"]);
+    const root = attrsOf(spans[0]);
+    expect(root["microsoft.tenant.id"]).toEqual({ stringValue: "tenant-a" });
+    expect(root["gen_ai.agent.id"]).toEqual({ stringValue: "agent-a" });
+    expect(root["microsoft.a365.agent.blueprint.id"]).toEqual({ stringValue: "bp" });
+    expect(root["gen_ai.conversation.id"]).toEqual({ stringValue: "42" });
+    expect(root["microsoft.session.id"]).toEqual({ stringValue: "42-2" });
+    expect(root["gh-aw.count"]).toEqual({ stringValue: "3" });
+    expect(attrsOf(spans[2]).ok).toEqual({ stringValue: "true" });
+    expect(spans[0].traceId).toBe("a".repeat(32));
+    expect(spans[0].startTimeUnixNano).toBe("1");
+    for (const s of spans) expect(s.attributes.every(/** @param {any} a */ a => typeof a.value.stringValue === "string")).toBe(true);
+  });
+
+  it("splits requests at the 1 MB limit and skips single oversized spans", () => {
+    const big = "x".repeat(AGENT365_MAX_BODY_BYTES / 2);
+    const input = payload([
+      span("1111111111111111", undefined, [{ key: "a", value: { stringValue: big } }]),
+      span("2222222222222222", undefined, [{ key: "a", value: { stringValue: big } }]),
+      span("3333333333333333", undefined, [{ key: "a", value: { stringValue: big + big } }]),
+    ]);
+    const { bodies, oversized } = shapeAgent365Payload(input, route, env);
+    expect(oversized).toBe(1);
+    expect(bodies).toHaveLength(2);
+    for (const body of bodies) expect(Buffer.byteLength(body)).toBeLessThanOrEqual(AGENT365_MAX_BODY_BYTES);
+  });
+});
+
+describe("inspectAgent365Results", () => {
+  const encode = (/** @type {any} */ value) => Buffer.from(JSON.stringify(value));
+
+  it("accepts spans sent to at least one destination", () => {
+    expect(inspectAgent365Results(encode({ results: [{ sinks: { esp: { status: "sent" }, sentinel: { status: "not_routed", reason: "x" } } }] }))).toEqual({ reason: "", error: false });
+  });
+
+  it("reports rejections with only safe reason codes", () => {
+    const result = inspectAgent365Results(encode({ results: [{ sinks: { esp: { status: "rejected", reason: "tenant_not_licensed" } } }, { sinks: { esp: { status: "rejected", reason: "Bearer secret value" } } }] }));
+    expect(result.error).toBe(true);
+    expect(result.reason).toContain("reason=tenant_not_licensed,withheld");
+    expect(result.reason).not.toContain("secret");
+  });
+
+  it("treats a missing results array as unknown ingestion", () => {
+    expect(inspectAgent365Results(encode({})).error).toBe(true);
+    expect(inspectAgent365Results(Buffer.from("not json")).error).toBe(true);
+  });
+});

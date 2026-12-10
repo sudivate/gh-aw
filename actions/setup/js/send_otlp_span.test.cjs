@@ -893,6 +893,68 @@ describe("sendOTLPSpan", () => {
     expect(JSON.parse(init.body)).toEqual(payload);
   });
 
+  it("sends shaped JSON traces to the Agent 365 route and skips other signals", async () => {
+    const sent = new TextEncoder().encode(JSON.stringify({ results: [{ spanId: "b".repeat(16), sinks: { esp: { status: "sent" }, sentinel: { status: "not_routed" } } }] }));
+    const mockFetch = vi.fn().mockResolvedValue({ ok: true, status: 200, responseBody: sent, contentType: "application/json" });
+    vi.stubGlobal("fetch", mockFetch);
+    vi.stubEnv("GH_AW_OTEL_METRICS", "true");
+    vi.stubEnv("OTEL_EXPORTER_OTLP_TRACES_PROTOCOL", "http/protobuf");
+    vi.stubEnv("GITHUB_RUN_ID", "123");
+    const route = "https://agent365.svc.cloud.microsoft/observabilityService/tenants/00000000-0000-0000-0000-000000000001/otlp/agents/00000000-0000-0000-0000-000000000002/traces";
+    const payload = buildOTLPPayload({ traceId: "a".repeat(32), spanId: "b".repeat(16), spanName: "gh-aw.activation.setup", startMs: 1000, endMs: 1001, serviceName: "gh-aw", attributes: [buildAttr("gh-aw.run.attempt", 1)] });
+
+    await expect(sendOTLPSpan(route, payload, { skipJSONL: true })).resolves.toBe(true);
+    expect(mockFetch).toHaveBeenCalledOnce();
+    const [url, init] = mockFetch.mock.calls[0];
+    expect(url).toBe(`${route}?api-version=1`);
+    expect(init.headers["Content-Type"]).toBe("application/json");
+    const span = JSON.parse(init.body).resourceSpans[0].scopeSpans[0].spans[0];
+    const attrs = Object.fromEntries(span.attributes.map(attr => [attr.key, attr.value]));
+    expect(attrs["gen_ai.operation.name"]).toEqual({ stringValue: "invoke_agent" });
+    expect(attrs["gen_ai.agent.id"]).toEqual({ stringValue: "00000000-0000-0000-0000-000000000002" });
+    expect(attrs["gh-aw.run.attempt"]).toEqual({ stringValue: "1" });
+
+    await expect(sendOTLPSpan(route, { resourceLogs: [] }, { signal: "logs" })).resolves.toBe(false);
+    await expect(sendOTLPSpan(route, { resourceMetrics: [] }, { skipJSONL: true, signal: "metrics" })).resolves.toBe(false);
+    expect(mockFetch).toHaveBeenCalledOnce();
+    expect(appendSpy).toHaveBeenCalledOnce();
+
+    await sendOTLPSpan(route.replace("agent365.svc.cloud.microsoft", "agent365.svc.cloud.microsoft.example"), { resourceSpans: [] }, { skipJSONL: true });
+    expect(mockFetch.mock.calls[1][0]).toContain("/traces/v1/traces");
+  });
+
+  it("fails an Agent 365 export whose HTTP 200 results reject spans", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const body = new TextEncoder().encode(JSON.stringify({ results: [{ spanId: "b".repeat(16), sinks: { esp: { status: "rejected", reason: "tenant_not_licensed" } } }] }));
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, status: 200, responseBody: body, contentType: "application/json" }));
+    const route = "https://agent365.svc.cloud.microsoft/observabilityService/tenants/t/otlp/agents/a/traces?api-version=1";
+    const payload = buildOTLPPayload({ traceId: "a".repeat(32), spanId: "b".repeat(16), spanName: "root", startMs: 1000, endMs: 1001, serviceName: "gh-aw", attributes: [] });
+
+    await expect(sendOTLPSpan(route, payload)).resolves.toBe(false);
+
+    const recorded = appendSpy.mock.calls.map(call => String(call[1])).join("\n");
+    expect(recorded).toContain("reason=tenant_not_licensed");
+    warnSpy.mockRestore();
+  });
+
+  it("honors Retry-After on HTTP 429", async () => {
+    vi.useFakeTimers();
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const mockFetch = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: false, status: 429, statusText: "Too Many Requests", headers: new Headers({ "retry-after": "2" }) })
+      .mockResolvedValueOnce({ ok: true, status: 200 });
+    vi.stubGlobal("fetch", mockFetch);
+
+    const pending = sendOTLPSpan("https://traces.example.com", { resourceSpans: [] }, { skipJSONL: true });
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(mockFetch).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(pending).resolves.toBe(true);
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    warnSpy.mockRestore();
+    vi.useRealTimers();
+  });
   it.each([Number.MAX_SAFE_INTEGER + 10_000, Number.MIN_SAFE_INTEGER - 10_000])("exports unsafe numeric attribute %s as protobuf double while preserving exact int64 strings", async value => {
     for (const key of ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"]) {
       vi.stubEnv(key, "");

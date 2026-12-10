@@ -272,6 +272,12 @@ type OTLPWorkloadIdentityConfig struct {
 	AzureTenantID  string `json:"azure-tenant-id,omitempty"`
 	AzureClientID  string `json:"azure-client-id,omitempty"`
 	AzureCloud     string `json:"azure-cloud,omitempty"`
+	// AzureTarget selects a preset that pins both the ingestion host and the Entra
+	// token scope: "azure-monitor" (default) or "agent365".
+	AzureTarget string `json:"azure-target,omitempty"`
+	// AzureAgentID is an optional Entra Agent ID agent identity for the agent365
+	// target. AzureClientID is then its blueprint, and tokens are issued to the agent.
+	AzureAgentID string `json:"azure-agent-id,omitempty"`
 }
 
 // OTLPConfig holds configuration for OTLP (OpenTelemetry Protocol) trace export.

@@ -6,6 +6,7 @@ import (
 	"maps"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/github/gh-aw/pkg/constants"
@@ -229,6 +230,8 @@ func getOTLPWorkloadIdentity(config *FrontmatterConfig, frontmatter map[string]a
 	tenantID, _ := workloadIdentity["azure-tenant-id"].(string)
 	clientID, _ := workloadIdentity["azure-client-id"].(string)
 	cloud, _ := workloadIdentity["azure-cloud"].(string)
+	target, _ := workloadIdentity["azure-target"].(string)
+	agentID, _ := workloadIdentity["azure-agent-id"].(string)
 	return &OTLPWorkloadIdentityConfig{
 		Provider:       provider,
 		Audience:       audience,
@@ -236,6 +239,8 @@ func getOTLPWorkloadIdentity(config *FrontmatterConfig, frontmatter map[string]a
 		AzureTenantID:  tenantID,
 		AzureClientID:  clientID,
 		AzureCloud:     cloud,
+		AzureTarget:    target,
+		AzureAgentID:   agentID,
 	}
 }
 
@@ -874,12 +879,16 @@ func allowOTLPEndpointDomains(workflowData *WorkflowData, entries []otlpEndpoint
 		workflowData.NetworkPermissions.Allowed = append(workflowData.NetworkPermissions.Allowed, domains...)
 	}
 
+	agent365 := false
 	if workloadIdentity := getOTLPWorkloadIdentity(workflowData.ParsedFrontmatter, workflowData.RawFrontmatter); workloadIdentity != nil {
 		switch strings.ToLower(strings.TrimSpace(workloadIdentity.Provider)) {
 		case "google":
 			allow("sts.googleapis.com", "iamcredentials.googleapis.com")
 		case "azure":
-			if cloud, ok := otlpAzureClouds[otlpAzureCloud(workloadIdentity)]; ok {
+			if otlpAzureTargetIsAgent365(workloadIdentity) {
+				allow(otlpAzureClouds["public"].authority)
+				agent365 = true
+			} else if cloud, ok := otlpAzureClouds[otlpAzureCloud(workloadIdentity)]; ok {
 				allow(cloud.authority)
 			} else if otlpDeferred(workloadIdentity.AzureCloud) {
 				for _, cloud := range []string{"public", "usgovernment", "china"} {
@@ -896,6 +905,10 @@ func allowOTLPEndpointDomains(workflowData *WorkflowData, entries []otlpEndpoint
 		if domain := extractOTLPEndpointDomain(e.MetricsURL); domain != "" {
 			allow(domain)
 		}
+	}
+	// Expression endpoint URLs contribute no host at compile time, so allow the pinned one.
+	if agent365 && !slices.Contains(workflowData.NetworkPermissions.Allowed, otlpAgent365Host) {
+		allow(otlpAgent365Host)
 	}
 }
 
@@ -1053,6 +1066,7 @@ func buildOTLPConfigEnvLines(workflowData *WorkflowData, entries []otlpEndpointE
 	otlpEnvLines := strings.Join(envKeyLines, "\n")
 	otlpEnvLines += buildOTLPHeaderEnvLines(entries, existingEnv)
 	otlpEnvLines += buildOTLPPayloadEnvLines(workflowData, entries, ifMissingMode, existingEnv)
+	otlpEnvLines += buildOTLPAgent365EnvLines(workflowData, existingEnv)
 	return strings.TrimPrefix(otlpEnvLines, "\n")
 }
 

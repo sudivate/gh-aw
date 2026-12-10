@@ -1,0 +1,248 @@
+// @ts-check
+"use strict";
+
+/**
+ * Microsoft Agent 365 direct OpenTelemetry support.
+ *
+ * Agent 365 accepts OTLP/HTTP+JSON traces only, with every attribute value
+ * string-encoded and every span carrying an Agent 365 operation name and
+ * run-wide attributes. Spans are shaped here, only for the copy that is sent
+ * to an Agent 365 route, so other collectors keep the standard gh-aw spans.
+ * https://learn.microsoft.com/microsoft-agent-365/developer/direct-open-telemetry-integration
+ */
+
+/** Agent 365 traces route (S2S and delegated). Paths are matched without the query string. */
+const AGENT365_TRACES_ROUTE = /^https:\/\/agent365\.svc\.cloud\.microsoft(?::443)?\/observability(?:Service)?\/tenants\/([^/]+)\/otlp\/agents\/([^/]+)\/traces$/i;
+
+/** Agent 365 rejects request bodies over 1 MB. */
+const AGENT365_MAX_BODY_BYTES = 1024 * 1024;
+
+const AGENT365_CHANNEL = "github-actions";
+
+/**
+ * @param {string} base - Endpoint without query string or fragment.
+ * @returns {{ tenantId: string, agentId: string } | null}
+ */
+function parseAgent365Route(base) {
+  const match = AGENT365_TRACES_ROUTE.exec(base);
+  if (!match) return null;
+  try {
+    return { tenantId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]) };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Agent 365 requires `api-version=1`.
+ * @param {string} endpoint
+ * @returns {string}
+ */
+function withAgent365APIVersion(endpoint) {
+  const url = new URL(endpoint);
+  url.hash = "";
+  url.searchParams.set("api-version", "1");
+  return url.toString();
+}
+
+/**
+ * Convert an OTLP AnyValue to the string Agent 365 expects.
+ * @param {any} value
+ * @returns {string | undefined}
+ */
+function anyValueToString(value) {
+  if (!value || typeof value !== "object") return undefined;
+  if (typeof value.stringValue === "string") return value.stringValue;
+  if (value.intValue !== undefined) return String(value.intValue);
+  if (value.doubleValue !== undefined) return String(value.doubleValue);
+  if (value.boolValue !== undefined) return String(value.boolValue);
+  if (value.arrayValue && Array.isArray(value.arrayValue.values)) return JSON.stringify(value.arrayValue.values.map(anyValueToString).filter(v => v !== undefined));
+  if (value.kvlistValue && Array.isArray(value.kvlistValue.values)) {
+    return JSON.stringify(Object.fromEntries(value.kvlistValue.values.filter(kv => kv && typeof kv.key === "string").map(kv => [kv.key, anyValueToString(kv.value) ?? ""])));
+  }
+  return undefined;
+}
+
+/**
+ * @param {any[] | undefined} attributes
+ * @returns {Map<string, string>}
+ */
+function toStringAttributes(attributes) {
+  /** @type {Map<string, string>} */
+  const result = new Map();
+  for (const attr of Array.isArray(attributes) ? attributes : []) {
+    if (!attr || typeof attr.key !== "string") continue;
+    const value = anyValueToString(attr.value);
+    if (value !== undefined) result.set(attr.key, value);
+  }
+  return result;
+}
+
+/**
+ * @param {Map<string, string>} attrs
+ * @returns {{ key: string, value: { stringValue: string } }[]}
+ */
+function fromStringAttributes(attrs) {
+  return [...attrs].map(([key, value]) => ({ key, value: { stringValue: value } }));
+}
+
+/**
+ * Map a gh-aw span to an Agent 365 operation. The run's root span (the first
+ * job's setup span) is the single `invoke_agent`; LLM and agent spans become
+ * `chat`; tool spans become `execute_tool`. Other spans are not accepted by
+ * Agent 365 and are omitted.
+ * @param {any} span
+ * @param {Map<string, string>} attrs
+ * @returns {"invoke_agent" | "chat" | "execute_tool" | null}
+ */
+function agent365Operation(span, attrs) {
+  if (!span.parentSpanId) return "invoke_agent";
+  const op = (attrs.get("gen_ai.operation.name") || "").toLowerCase();
+  if (op === "execute_tool" || attrs.has("gen_ai.tool.name")) return "execute_tool";
+  if (op === "chat" || op === "invoke_agent" || attrs.has("gen_ai.request.model")) return "chat";
+  return null;
+}
+
+/**
+ * @param {{ tenantId: string, agentId: string }} route
+ * @param {NodeJS.ProcessEnv} env
+ * @returns {Map<string, string>}
+ */
+function agent365RunAttributes(route, env) {
+  /** @type {Map<string, string>} */
+  const attrs = new Map();
+  const set = (/** @type {string} */ key, /** @type {string | undefined} */ value) => {
+    if (typeof value === "string" && value.trim()) attrs.set(key, value.trim());
+  };
+  set("microsoft.tenant.id", route.tenantId);
+  set("gen_ai.agent.id", route.agentId);
+  set("gen_ai.agent.name", env.GH_AW_INFO_WORKFLOW_NAME || env.GITHUB_WORKFLOW);
+  set("microsoft.a365.agent.blueprint.id", env.GH_AW_OTLP_AGENT365_BLUEPRINT_ID);
+  set("gen_ai.conversation.id", env.GITHUB_RUN_ID);
+  set("microsoft.session.id", env.GITHUB_RUN_ID ? `${env.GITHUB_RUN_ID}-${env.GITHUB_RUN_ATTEMPT || "1"}` : undefined);
+  set("microsoft.channel.name", AGENT365_CHANNEL);
+  set("microsoft.channel.link", env.GITHUB_REPOSITORY && env.GITHUB_RUN_ID ? `${env.GITHUB_SERVER_URL || "https://github.com"}/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}` : undefined);
+  return attrs;
+}
+
+/**
+ * Shape an OTLP trace payload for Agent 365: keep only spans that map to an
+ * Agent 365 operation, stamp the run-wide attributes (route tenant and agent
+ * are authoritative), string-encode every attribute and split the request so
+ * each body stays within 1 MB.
+ * @param {any} payload - Sanitized OTLP JSON trace payload.
+ * @param {{ tenantId: string, agentId: string }} route
+ * @param {NodeJS.ProcessEnv} [env]
+ * @returns {{ bodies: string[], dropped: number, oversized: number, operations: Record<string, number> }}
+ */
+function shapeAgent365Payload(payload, route, env = process.env) {
+  const runAttrs = agent365RunAttributes(route, env);
+  /** @type {{ resource: any, scope: any, span: any }[]} */
+  const kept = [];
+  let dropped = 0;
+  for (const rs of Array.isArray(payload?.resourceSpans) ? payload.resourceSpans : []) {
+    const resource = { attributes: fromStringAttributes(toStringAttributes(rs?.resource?.attributes)) };
+    for (const ss of Array.isArray(rs?.scopeSpans) ? rs.scopeSpans : []) {
+      const scope = ss?.scope && typeof ss.scope === "object" ? { name: String(ss.scope.name || "gh-aw"), ...(ss.scope.version ? { version: String(ss.scope.version) } : {}) } : { name: "gh-aw" };
+      for (const span of Array.isArray(ss?.spans) ? ss.spans : []) {
+        if (!span || typeof span !== "object") continue;
+        const attrs = toStringAttributes(span.attributes);
+        const op = agent365Operation(span, attrs);
+        if (!op) {
+          dropped++;
+          continue;
+        }
+        for (const [key, value] of runAttrs) attrs.set(key, value);
+        attrs.set("gen_ai.operation.name", op);
+        /** @type {any} */
+        const shaped = {
+          traceId: String(span.traceId || "").toLowerCase(),
+          spanId: String(span.spanId || "").toLowerCase(),
+          ...(span.parentSpanId ? { parentSpanId: String(span.parentSpanId).toLowerCase() } : {}),
+          name: String(span.name || op),
+          kind: Number.isInteger(span.kind) ? span.kind : 1,
+          startTimeUnixNano: String(span.startTimeUnixNano ?? "0"),
+          endTimeUnixNano: String(span.endTimeUnixNano ?? span.startTimeUnixNano ?? "0"),
+          attributes: fromStringAttributes(attrs),
+          ...(span.status && typeof span.status === "object"
+            ? { status: { code: Number.isInteger(span.status.code) ? span.status.code : 0, ...(typeof span.status.message === "string" && span.status.message ? { message: span.status.message } : {}) } }
+            : {}),
+        };
+        kept.push({ resource, scope, span: shaped });
+      }
+    }
+  }
+
+  /** @type {string[]} */
+  const bodies = [];
+  let oversized = 0;
+  /** @type {typeof kept} */
+  let batch = [];
+  const encode = (/** @type {typeof kept} */ items) =>
+    JSON.stringify({
+      resourceSpans: items.map(item => ({ resource: item.resource, scopeSpans: [{ scope: item.scope, spans: [item.span] }] })),
+    });
+  for (const item of kept) {
+    if (Buffer.byteLength(encode([item])) > AGENT365_MAX_BODY_BYTES) {
+      oversized++;
+      continue;
+    }
+    if (batch.length && Buffer.byteLength(encode([...batch, item])) > AGENT365_MAX_BODY_BYTES) {
+      bodies.push(encode(batch));
+      batch = [];
+    }
+    batch.push(item);
+  }
+  if (batch.length) bodies.push(encode(batch));
+  /** @type {Record<string, number>} */
+  const operations = {};
+  for (const item of kept) {
+    const op = item.span.attributes.find((/** @type {any} */ a) => a.key === "gen_ai.operation.name")?.value.stringValue;
+    operations[op] = (operations[op] || 0) + 1;
+  }
+  return { bodies, dropped, oversized, operations };
+}
+
+const SAFE_REASON = /^[A-Za-z0-9_.-]{1,64}$/;
+
+/**
+ * Inspect the Agent 365 `results[]` routing report. A 200 OK is not proof of
+ * ingestion: every span must be `sent` to at least one destination and none
+ * may be `rejected`. Only service-defined reason codes are echoed.
+ * @param {Buffer} bytes
+ * @returns {{ reason: string, error: boolean }}
+ */
+function inspectAgent365Results(bytes) {
+  let response;
+  try {
+    response = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  } catch {
+    return { reason: "Agent 365 response could not be parsed; ingestion unknown.", error: true };
+  }
+  const results = response && typeof response === "object" && Array.isArray(response.results) ? response.results : null;
+  if (!results) return { reason: "Agent 365 response has no results; ingestion unknown.", error: true };
+  /** @type {Set<string>} */
+  const reasons = new Set();
+  let rejected = 0;
+  let unrouted = 0;
+  for (const result of results) {
+    const sinks = result && typeof result.sinks === "object" && result.sinks ? Object.values(result.sinks) : [];
+    let sent = false;
+    for (const sink of sinks) {
+      if (!sink || typeof sink !== "object") continue;
+      if (sink.status === "sent") sent = true;
+      else if (sink.status === "rejected") {
+        rejected++;
+        reasons.add(typeof sink.reason === "string" && SAFE_REASON.test(sink.reason) ? sink.reason : "withheld");
+      }
+    }
+    if (!sent) unrouted++;
+  }
+  if (rejected || unrouted) {
+    const why = reasons.size ? ` reason=${[...reasons].sort().join(",")}` : "";
+    return { reason: `Agent 365 did not route all spans: rejected=${rejected} unrouted_spans=${unrouted}${why}. Check the tenant's Agent 365 license and agent registration.`, error: true };
+  }
+  return { reason: "", error: false };
+}
+
+module.exports = { AGENT365_TRACES_ROUTE, AGENT365_MAX_BODY_BYTES, parseAgent365Route, withAgent365APIVersion, shapeAgent365Payload, inspectAgent365Results };
