@@ -65,6 +65,37 @@ describe("shapeAgent365Payload", () => {
     for (const s of spans) expect(s.attributes.every(/** @param {any} a */ a => typeof a.value.stringValue === "string")).toBe(true);
   });
 
+  it("emits chat only for the agent job's own span", () => {
+    const model = { key: "gen_ai.request.model", value: { stringValue: "m" } };
+    const job = (/** @type {string} */ name) => ({ key: "gh-aw.job.name", value: { stringValue: name } });
+    const input = payload([
+      span("1111111111111111"),
+      { ...span("2222222222222222", "1111111111111111", [job("agent"), model]), name: "gh-aw.agent.agent" },
+      { ...span("3333333333333333", "1111111111111111", [job("agent"), model]), name: "gh-aw.agent.conclusion" },
+      { ...span("4444444444444444", "1111111111111111", [job("conclusion"), model, { key: "gen_ai.operation.name", value: { stringValue: "chat" } }]), name: "gh-aw.conclusion.conclusion" },
+    ]);
+    expect(shapeAgent365Payload(input, route, env).operations).toEqual({ invoke_agent: 1, chat: 1 });
+  });
+
+  it("stamps the configured caller and required network placeholders", () => {
+    const input = payload([
+      span("1111111111111111"),
+      span("2222222222222222", "1111111111111111", [
+        { key: "gen_ai.operation.name", value: { stringValue: "chat" } },
+        { key: "server.address", value: { stringValue: "api.example" } },
+      ]),
+    ]);
+    const userId = "00000000-0000-0000-0000-000000000004";
+    const [root, child] = spansOf(shapeAgent365Payload(input, route, { ...env, GITHUB_SERVER_URL: "https://ghe.example", GH_AW_OTLP_AGENT365_USER_ID: userId }).bodies[0]).map(attrsOf);
+    expect(root["user.id"]).toEqual({ stringValue: userId });
+    expect(root["client.address"]).toEqual({ stringValue: "0.0.0.0" });
+    expect(root["server.address"]).toEqual({ stringValue: "ghe.example" });
+    expect(root["server.port"]).toEqual({ stringValue: "443" });
+    expect(child["server.address"]).toEqual({ stringValue: "api.example" });
+    const [noUser] = spansOf(shapeAgent365Payload(input, route, { ...env, GH_AW_OTLP_AGENT365_USER_ID: "not-a-uuid" }).bodies[0]).map(attrsOf);
+    expect(noUser["user.id"]).toBeUndefined();
+  });
+
   it("splits requests at the 1 MB limit and skips single oversized spans", () => {
     const big = "x".repeat(AGENT365_MAX_BODY_BYTES / 2);
     const input = payload([

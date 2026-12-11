@@ -278,6 +278,9 @@ type OTLPWorkloadIdentityConfig struct {
 	// AzureAgentID is an optional Entra Agent ID agent identity for the agent365
 	// target. AzureClientID is then its blueprint, and tokens are issued to the agent.
 	AzureAgentID string `json:"azure-agent-id,omitempty"`
+	// AzureUserID is an optional Entra user object ID recorded as the Agent 365
+	// caller (user.id); workflow runs have no signed-in Entra user.
+	AzureUserID string `json:"azure-user-id,omitempty"`
 }
 
 // OTLPConfig holds configuration for OTLP (OpenTelemetry Protocol) trace export.

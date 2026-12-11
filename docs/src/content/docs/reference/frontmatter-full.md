@@ -25665,6 +25665,14 @@ observability:
       # (optional)
       azure-agent-id: "example-value"
 
+      # Optional Microsoft Entra user object ID recorded as the caller (user.id) on
+      # spans sent to azure-target agent365, so Microsoft Purview and the Microsoft
+      # 365 admin center can attribute runs to an accountable user such as the
+      # workflow owner. Workflow runs have no signed-in Entra user, so the caller is
+      # otherwise empty. Accepts a UUID or a GitHub Actions expression.
+      # (optional)
+      azure-user-id: "example-value"
+
   # Format 2: Disable compiler-managed OTLP configuration, including defaults and
   # imported settings, when set in the main workflow.
   otlp: false

@@ -20,6 +20,14 @@ const AGENT365_MAX_BODY_BYTES = 1024 * 1024;
 const AGENT365_CHANNEL = "github-actions";
 
 /**
+ * Agent 365 requires a caller IP; workflow runs have none, so use the
+ * documented stable placeholder for autonomous triggers.
+ */
+const AGENT365_CLIENT_ADDRESS = "0.0.0.0";
+
+const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+
+/**
  * @param {string} base - Endpoint without query string or fragment.
  * @returns {{ tenantId: string, agentId: string } | null}
  */
@@ -91,6 +99,10 @@ function fromStringAttributes(attrs) {
  * job's setup span) is the single `invoke_agent`; LLM and agent spans become
  * `chat`; tool spans become `execute_tool`. Other spans are not accepted by
  * Agent 365 and are omitted.
+ *
+ * gh-aw stamps the model on every job's spans, so a gh-aw span is an inference
+ * call only when it is the agent job's own span, not a job conclusion span;
+ * otherwise each job would add a duplicate Agent 365 inference record.
  * @param {any} span
  * @param {Map<string, string>} attrs
  * @returns {"invoke_agent" | "chat" | "execute_tool" | null}
@@ -99,8 +111,22 @@ function agent365Operation(span, attrs) {
   if (!span.parentSpanId) return "invoke_agent";
   const op = (attrs.get("gen_ai.operation.name") || "").toLowerCase();
   if (op === "execute_tool" || attrs.has("gen_ai.tool.name")) return "execute_tool";
-  if (op === "chat" || op === "invoke_agent" || attrs.has("gen_ai.request.model")) return "chat";
-  return null;
+  if (op !== "chat" && op !== "invoke_agent" && !attrs.has("gen_ai.request.model")) return null;
+  const job = attrs.get("gh-aw.job.name");
+  if (job !== undefined && (job !== "agent" || String(span.name || "").endsWith(".conclusion"))) return null;
+  return "chat";
+}
+
+/**
+ * @param {NodeJS.ProcessEnv} env
+ * @returns {string}
+ */
+function agent365ServerAddress(env) {
+  try {
+    return new URL(env.GITHUB_SERVER_URL || "https://github.com").hostname || "github.com";
+  } catch {
+    return "github.com";
+  }
 }
 
 /**
@@ -122,6 +148,9 @@ function agent365RunAttributes(route, env) {
   set("microsoft.session.id", env.GITHUB_RUN_ID ? `${env.GITHUB_RUN_ID}-${env.GITHUB_RUN_ATTEMPT || "1"}` : undefined);
   set("microsoft.channel.name", AGENT365_CHANNEL);
   set("microsoft.channel.link", env.GITHUB_REPOSITORY && env.GITHUB_RUN_ID ? `${env.GITHUB_SERVER_URL || "https://github.com"}/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}` : undefined);
+  const userId = (env.GH_AW_OTLP_AGENT365_USER_ID || "").trim();
+  set("user.id", UUID.test(userId) ? userId : undefined);
+  set("client.address", AGENT365_CLIENT_ADDRESS);
   return attrs;
 }
 
@@ -137,6 +166,7 @@ function agent365RunAttributes(route, env) {
  */
 function shapeAgent365Payload(payload, route, env = process.env) {
   const runAttrs = agent365RunAttributes(route, env);
+  const serverAddress = agent365ServerAddress(env);
   /** @type {{ resource: any, scope: any, span: any }[]} */
   const kept = [];
   let dropped = 0;
@@ -154,6 +184,8 @@ function shapeAgent365Payload(payload, route, env = process.env) {
         }
         for (const [key, value] of runAttrs) attrs.set(key, value);
         attrs.set("gen_ai.operation.name", op);
+        if (!attrs.has("server.address")) attrs.set("server.address", serverAddress);
+        if (!attrs.has("server.port")) attrs.set("server.port", "443");
         /** @type {any} */
         const shaped = {
           traceId: String(span.traceId || "").toLowerCase(),

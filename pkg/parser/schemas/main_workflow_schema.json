@@ -14357,6 +14357,11 @@
                   "type": "string",
                   "minLength": 1,
                   "description": "Optional Microsoft Entra Agent ID agent identity for azure-target agent365. azure-client-id is then the agent identity blueprint, tokens are issued to this agent identity, and the Agent 365 route <agent-id> must equal it. Accepts a UUID or a GitHub Actions expression."
+                },
+                "azure-user-id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Optional Microsoft Entra user object ID recorded as the caller (user.id) on spans sent to azure-target agent365, so Microsoft Purview and the Microsoft 365 admin center can attribute runs to an accountable user such as the workflow owner. Workflow runs have no signed-in Entra user, so the caller is otherwise empty. Accepts a UUID or a GitHub Actions expression."
                 }
               },
               "allOf": [
@@ -14399,6 +14404,17 @@
                 {
                   "if": {
                     "required": ["azure-agent-id"]
+                  },
+                  "then": {
+                    "required": ["azure-target"],
+                    "properties": {
+                      "azure-target": { "const": "agent365" }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "required": ["azure-user-id"]
                   },
                   "then": {
                     "required": ["azure-target"],

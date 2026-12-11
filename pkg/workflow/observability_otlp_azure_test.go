@@ -345,3 +345,32 @@ func TestOTLPAgent365AgentID(t *testing.T) {
 	assert.Empty(t, buildOTLPAgent365EnvLines(data, "GH_AW_OTLP_AGENT365_BLUEPRINT_ID: x\n"))
 	assert.Empty(t, buildOTLPAgent365EnvLines(newData("agent365", "", routeFor(testOTLPAzureClientID)), ""))
 }
+
+func TestOTLPAgent365UserID(t *testing.T) {
+	const userID = "00000000-0000-0000-0000-000000000004"
+	route := "https://agent365.svc.cloud.microsoft/observabilityService/tenants/" + testOTLPAzureTenantID + "/otlp/agents/" + testOTLPAzureClientID + "/traces?api-version=1"
+	newData := func(target, user, endpoint string) *WorkflowData {
+		identity := map[string]any{"provider": "azure", "azure-tenant-id": testOTLPAzureTenantID, "azure-client-id": testOTLPAzureClientID, "azure-target": target, "azure-user-id": user}
+		return &WorkflowData{RawFrontmatter: map[string]any{"observability": map[string]any{"otlp": map[string]any{"workload-identity": identity, "endpoint": endpoint}}}}
+	}
+	tests := []struct{ name, target, user, endpoint, want string }{
+		{name: "uuid", target: "agent365", user: userID, endpoint: route},
+		{name: "expression", target: "agent365", user: "${{ vars.AGENT365_USER_ID }}", endpoint: route},
+		{name: "azure monitor target", target: "", user: userID, endpoint: "https://dce.ingest.monitor.azure.com", want: "azure-user-id requires azure-target: agent365"},
+		{name: "not a uuid", target: "agent365", user: "octocat", endpoint: route, want: "azure-user-id must be a Microsoft Entra user object ID"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := validateOTLPWorkloadIdentity(newData(tt.target, tt.user, tt.endpoint))
+			if tt.want == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tt.want)
+		})
+	}
+
+	data := newData("agent365", "${{ vars.AGENT365_USER_ID }}", route)
+	assert.Equal(t, "\n  GH_AW_OTLP_AGENT365_USER_ID: \"${{ vars.AGENT365_USER_ID }}\"", buildOTLPAgent365EnvLines(data, ""))
+	assert.Empty(t, buildOTLPAgent365EnvLines(data, "GH_AW_OTLP_AGENT365_USER_ID: x\n"))
+}

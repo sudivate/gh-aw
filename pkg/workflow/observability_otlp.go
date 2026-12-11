@@ -232,6 +232,7 @@ func getOTLPWorkloadIdentity(config *FrontmatterConfig, frontmatter map[string]a
 	cloud, _ := workloadIdentity["azure-cloud"].(string)
 	target, _ := workloadIdentity["azure-target"].(string)
 	agentID, _ := workloadIdentity["azure-agent-id"].(string)
+	userID, _ := workloadIdentity["azure-user-id"].(string)
 	return &OTLPWorkloadIdentityConfig{
 		Provider:       provider,
 		Audience:       audience,
@@ -241,6 +242,7 @@ func getOTLPWorkloadIdentity(config *FrontmatterConfig, frontmatter map[string]a
 		AzureCloud:     cloud,
 		AzureTarget:    target,
 		AzureAgentID:   agentID,
+		AzureUserID:    userID,
 	}
 }
 

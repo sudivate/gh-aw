@@ -218,6 +218,14 @@ func validateOTLPAzureWorkloadIdentity(data *WorkflowData, identity *OTLPWorkloa
 			return errors.New("observability.otlp.workload-identity.azure-agent-id must differ from azure-client-id, which is the agent identity blueprint")
 		}
 	}
+	if userID := strings.TrimSpace(identity.AzureUserID); userID != "" {
+		if !otlpAzureTargetIsAgent365(identity) {
+			return errors.New("observability.otlp.workload-identity.azure-user-id requires azure-target: agent365")
+		}
+		if !otlpDeferred(userID) && !otlpAzureUUID.MatchString(userID) {
+			return errors.New("observability.otlp.workload-identity.azure-user-id must be a Microsoft Entra user object ID (UUID) or a GitHub Actions expression; example: azure-user-id: ${{ vars.AGENT365_USER_ID }}")
+		}
+	}
 	if otlpAzureTargetIsAgent365(identity) {
 		return validateOTLPAgent365Endpoints(data, identity, cloudName)
 	}
@@ -261,8 +269,15 @@ func validateOTLPAgent365Endpoints(data *WorkflowData, identity *OTLPWorkloadIde
 // With Entra Agent ID, azure-client-id is the agent identity blueprint.
 func buildOTLPAgent365EnvLines(workflowData *WorkflowData, existingEnv string) string {
 	identity := getOTLPWorkloadIdentity(workflowData.ParsedFrontmatter, workflowData.RawFrontmatter)
-	if identity == nil || !otlpAzureTargetIsAgent365(identity) || strings.TrimSpace(identity.AzureAgentID) == "" || workflowEnvHasKey(existingEnv, "GH_AW_OTLP_AGENT365_BLUEPRINT_ID") {
+	if identity == nil || !otlpAzureTargetIsAgent365(identity) {
 		return ""
 	}
-	return "\n" + strings.TrimSuffix(formatYAMLEnv("  ", "GH_AW_OTLP_AGENT365_BLUEPRINT_ID", strings.TrimSpace(identity.AzureClientID)), "\n")
+	var lines string
+	if strings.TrimSpace(identity.AzureAgentID) != "" && !workflowEnvHasKey(existingEnv, "GH_AW_OTLP_AGENT365_BLUEPRINT_ID") {
+		lines += "\n" + strings.TrimSuffix(formatYAMLEnv("  ", "GH_AW_OTLP_AGENT365_BLUEPRINT_ID", strings.TrimSpace(identity.AzureClientID)), "\n")
+	}
+	if userID := strings.TrimSpace(identity.AzureUserID); userID != "" && !workflowEnvHasKey(existingEnv, "GH_AW_OTLP_AGENT365_USER_ID") {
+		lines += "\n" + strings.TrimSuffix(formatYAMLEnv("  ", "GH_AW_OTLP_AGENT365_USER_ID", userID), "\n")
+	}
+	return lines
 }
