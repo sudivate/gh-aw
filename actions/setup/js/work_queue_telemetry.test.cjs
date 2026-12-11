@@ -7,7 +7,7 @@ const sender = require("./send_otlp_span.cjs");
 const otlp = require("./otlp.cjs");
 const store = require("./work_queue_store.cjs");
 const h = require("./work_queue_test_helpers.cjs");
-const { parseTransactionLog, replayTransactions } = require("./work_queue_replay.cjs");
+const { checkpointCommit, parseTransactionLog, replayTransactions } = require("./work_queue_replay.cjs");
 const { planDispatch } = require("./work_queue_scheduler.cjs");
 
 const PREFIX = "gh-aw.work_queue.";
@@ -109,6 +109,24 @@ describe("work queue OpenTelemetry", () => {
     for (const work of state.works.values()) expect(encoded).not.toContain(work.work_id);
     // Only commits this operation published become transitions and durations.
     expect(telemetry.queueMetrics(state, [], null, 121_000).some(metric => metric.options.type !== "gauge")).toBe(false);
+    expect(value("oldest_available.age", { pool: "default" }).options.attributes["age.lower_bound"]).toBe("false");
+  });
+
+  it("bounds the age of Work admitted before a checkpoint by the checkpoint time", () => {
+    const log = h.submit([checkpointCommit(replayTransactions(h.submit([], [h.work("old")])), h.reconciler, 10_000)], [h.work("new")]);
+    log[1].at = 50_000;
+    const age = telemetry.queueMetrics(replayTransactions(log), [], null, 100_000).find(metric => metric.name === "gh_aw.work_queue.oldest_available.age");
+    expect(age).toMatchObject({ value: 90, options: { attributes: { pool: "default", "age.lower_bound": "true" } } });
+  });
+
+  it("identifies the touched Work on publication spans only, bounding the transition list", async () => {
+    const fake = h.fakeQueueGitHub(twoWorks());
+    await store.publishWorkQueueRequest({ ...queue(fake), actor: h.dispatcher, request: dispatchRequest, operationsFor: plan });
+    const claim = [...replayTransactions(parseTransactionLog(fake.contents())).claims.values()][0];
+    const published = attributes(mirrors[0]);
+    expect(published).toMatchObject({ [`${PREFIX}work.id`]: claim.work_id, [`${PREFIX}dispatch.id`]: claim.dispatch_id, [`${PREFIX}work.attempts`]: 0, [`${PREFIX}transitions.count`]: 1, [`${PREFIX}transitions.truncated`]: false });
+    expect(JSON.parse(published[`${PREFIX}transitions`])).toEqual([expect.objectContaining({ kind: "Claim", work_id: claim.work_id, dispatch_id: claim.dispatch_id, pool: "default" })]);
+    expect(JSON.stringify(mirrors)).not.toContain("private task");
   });
 
   it("summarizes projection counts only", () => {

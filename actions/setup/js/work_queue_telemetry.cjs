@@ -51,6 +51,57 @@ function commitTimes(state) {
   return { workAt: work => byOrdinal.get(work.position?.commit), commitAt: id => byId.get(id) };
 }
 
+/** The Work, Claim, and Dispatch a committed operation touches, resolved from the projection. */
+function resolveOperation(state, operation) {
+  const claim = operation.claim_id ? state.claims.get(operation.claim_id) : undefined;
+  const dispatch = operation.dispatch_id ? state.dispatches.get(operation.dispatch_id) : undefined;
+  const work = state.works.get(operation.work_id ?? claim?.work_id ?? (dispatch ? state.claims.get(dispatch.claims[0])?.work_id : undefined));
+  return { claim, dispatch, work };
+}
+
+const SPAN_TRANSITIONS_LIMIT = 24;
+
+/**
+ * Per-Work identity for spans only (never metric attributes, to keep metric cardinality bounded):
+ * a bounded JSON list of the committed transitions, plus scalar IDs when exactly one Work is touched.
+ * ttempts is the ledger's count of the Work's failed (cancelled) Claims after the operation.
+ * @param {any} state
+ * @param {any[]} commits
+ * @returns {Attributes}
+ */
+function transitionAttributes(state, commits) {
+  const entries = [];
+  for (const commit of commits) {
+    for (const operation of commit.operations || []) {
+      if (!TRANSITIONS.has(operation.kind)) continue;
+      const { claim, dispatch, work } = resolveOperation(state, operation);
+      entries.push({
+        kind: operation.kind,
+        work_id: work?.work_id ?? operation.work_id ?? "",
+        dispatch_id: operation.dispatch_id ?? claim?.dispatch_id ?? "",
+        attempts: work?.attempts ?? 0,
+        pool: operation.pool ?? work?.pool ?? dispatch?.pool ?? "unknown",
+        at: Number.isFinite(commit.at) ? new Date(commit.at).toISOString() : "",
+      });
+    }
+  }
+  if (!entries.length) return {};
+  /** @type {Attributes} */
+  const attributes = {
+    [`${PREFIX}transitions`]: JSON.stringify(entries.slice(0, SPAN_TRANSITIONS_LIMIT)),
+    [`${PREFIX}transitions.count`]: entries.length,
+    [`${PREFIX}transitions.truncated`]: entries.length > SPAN_TRANSITIONS_LIMIT,
+  };
+  const workIds = new Set(entries.map(entry => entry.work_id).filter(Boolean));
+  if (workIds.size === 1) {
+    const last = entries.filter(entry => entry.work_id).at(-1);
+    attributes[`${PREFIX}work.id`] = last.work_id;
+    attributes[`${PREFIX}work.attempts`] = last.attempts;
+    if (last.dispatch_id) attributes[`${PREFIX}dispatch.id`] = last.dispatch_id;
+  }
+  return attributes;
+}
+
 /**
  * Bounded-cardinality queue health metrics derived from a committed projection and the
  * commits this operation published. `at` is informational only; it never drives a decision.
@@ -64,6 +115,8 @@ function queueMetrics(state, commits, policy, now) {
   const metrics = [];
   const gauge = (name, value, unit, attributes) => metrics.push({ name: METRIC + name, value, options: { type: "gauge", unit, attributes } });
   const { workAt, commitAt } = commitTimes(state);
+  const first = state.transactions?.[0];
+  const checkpointAt = first?.operations?.some(operation => operation.kind === "Checkpoint") ? first.at : undefined;
   const pools = new Set(Object.keys(policy?.pools || {}));
   for (const work of state.works.values()) pools.add(work.pool);
   for (const pool of pools) {
@@ -73,18 +126,18 @@ function queueMetrics(state, commits, policy, now) {
     for (const dispatchState of BUSY_DISPATCH_STATES) gauge("dispatches", dispatches.filter(dispatch => dispatch.state === dispatchState).length, "{dispatch}", { pool, state: dispatchState });
     const concurrency = policy?.pools?.[pool]?.concurrency;
     if (Number.isSafeInteger(concurrency)) gauge("capacity", concurrency, "{dispatch}", { pool });
-    const ages = works
-      .filter(work => work.state === "available")
-      .map(workAt)
-      .filter(Number.isFinite);
-    gauge("oldest_available.age", ages.length ? Math.max(0, (now - Math.min(...ages)) / 1000) : 0, "s", { pool });
+    const available = works.filter(work => work.state === "available");
+    const timed = available.map(workAt).filter(Number.isFinite);
+    // Work admitted before the last checkpoint has no retained time; the checkpoint's own
+    // time is a lower bound on its age, flagged so dashboards do not read it as exact.
+    const untimed = available.length > timed.length && Number.isFinite(checkpointAt);
+    const oldest = Math.min(...timed, ...(untimed ? [checkpointAt] : []));
+    gauge("oldest_available.age", Number.isFinite(oldest) ? Math.max(0, (now - oldest) / 1000) : 0, "s", { pool, "age.lower_bound": String(untimed && oldest === checkpointAt) });
   }
   for (const commit of commits) {
     for (const operation of commit.operations || []) {
       if (!TRANSITIONS.has(operation.kind)) continue;
-      const claim = operation.claim_id ? state.claims.get(operation.claim_id) : undefined;
-      const dispatch = operation.dispatch_id ? state.dispatches.get(operation.dispatch_id) : undefined;
-      const work = state.works.get(operation.work_id ?? claim?.work_id ?? (dispatch ? state.claims.get(dispatch.claims[0])?.work_id : undefined));
+      const { claim, dispatch, work } = resolveOperation(state, operation);
       const pool = operation.pool ?? work?.pool ?? dispatch?.pool ?? "unknown";
       const reason = typeof operation.reason === "string" && REASON_RE.test(operation.reason) ? operation.reason : "none";
       metrics.push({ name: `${METRIC}transitions`, value: 1, options: { type: "counter", unit: "{transition}", attributes: { kind: operation.kind, pool, reason } } });
@@ -213,6 +266,7 @@ async function observeQueueOperation(operation, options, execute) {
         current.attributes[`${PREFIX}snapshot.present`] = !!current.snapshot;
         if (current.snapshot) {
           for (const [key, value] of Object.entries(snapshotAttributes(current.snapshot.state))) current.attributes[`${PREFIX}${key}`] = value;
+          Object.assign(current.attributes, transitionAttributes(current.snapshot.state, current.commits || []));
         }
         await require("./otlp.cjs").logSpan(`work_queue.${operation}`, current.attributes, { startMs, endMs, isError });
         if (current.snapshot) {

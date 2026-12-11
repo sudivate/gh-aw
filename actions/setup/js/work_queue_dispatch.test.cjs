@@ -104,8 +104,26 @@ describe("dispatcher controls", () => {
       }
       const awContext = JSON.parse(parameters.inputs.aw_context);
       expect(awContext).toMatchObject({ repo: "owner/repo", run_id: "100", workflow_id: DISPATCHER_REF, otel_trace_id: traceId, otel_parent_span_id: "d".repeat(16) });
+      // The worker is the next hop of the dispatcher's episode.
+      const dispatcherHop = `100-1:${DISPATCHER_REF}`;
+      expect(awContext).toMatchObject({ episode_id: dispatcherHop, hop_id: dispatcherHop, parent_hop_id: "", root_run_id: "100" });
       // Claim authority still travels only in the assignment input.
       expect(awContext).not.toHaveProperty("work_queue_assignment");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+  it("keeps an inherited episode when the dispatcher itself was a dispatched hop", async () => {
+    vi.stubEnv("GITHUB_AW_OTEL_TRACE_ID", "c".repeat(32));
+    try {
+      const fake = h.fakeQueueGitHub(h.ledgerText(h.submit([], [h.work("a")])));
+      const client = lateRunClient(fake, "", 0);
+      const inbound = { episode_id: "7-1:owner/repo/.github/workflows/root.lock.yml@refs/heads/main", hop_id: "9-1:owner/repo/.github/workflows/router.lock.yml@refs/heads/main", root_run_id: "7" };
+      const context = { ...dispatcherContext, payload: { inputs: { aw_context: JSON.stringify(inbound) } } };
+      stage({ intent_id: "dispatch", kind: "dispatch_next", parameters: { pool: "default", max_claims: 1, max_dispatches: 1 } });
+      await main({ githubClient: fake.githubClient, dispatchClient: client, context, core: fakeCore(), policy: policy(), config: CONFIG, intentPath, maxDispatches: 1 });
+      const [[parameters]] = client.rest.actions.createWorkflowDispatch.mock.calls;
+      expect(JSON.parse(parameters.inputs.aw_context)).toMatchObject({ episode_id: inbound.episode_id, hop_id: `100-1:${DISPATCHER_REF}`, parent_hop_id: inbound.hop_id, root_run_id: "7" });
     } finally {
       vi.unstubAllEnvs();
     }

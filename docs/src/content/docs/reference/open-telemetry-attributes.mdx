@@ -400,6 +400,12 @@ Queue runtime helpers emit one span per outer ledger operation: `work_queue.read
     <tr><td><code>gh-aw.work_queue.claims.open</code></td><td>int</td><td>Open Claims in the observed projection.</td></tr>
     <tr><td><code>gh-aw.work_queue.dispatches.&lt;state&gt;</code></td><td>int</td><td>Non-closed dispatches by state: <code>reserved</code>, <code>started</code>, <code>bound</code>.</td></tr>
     <tr><td><code>gh-aw.work_queue.committed.&lt;kind&gt;</code></td><td>int</td><td>Committed operations of each kind: <code>Work</code>, <code>Claim</code>, <code>Dispatch</code>, <code>Bound</code>, <code>Completion</code>, <code>ClaimCancellation</code>, <code>WorkCancellation</code>, <code>Release</code>.</td></tr>
+    <tr><td><code>gh-aw.work_queue.transitions</code></td><td>string</td><td>JSON array of up to 24 committed operations, each with <code>kind</code>, <code>work_id</code>, <code>dispatch_id</code>, <code>attempts</code>, <code>pool</code>, and ISO commit time <code>at</code>.</td></tr>
+    <tr><td><code>gh-aw.work_queue.transitions.count</code></td><td>int</td><td>Committed operations, including any beyond the list limit.</td></tr>
+    <tr><td><code>gh-aw.work_queue.transitions.truncated</code></td><td>boolean</td><td>Whether <code>transitions</code> omits operations.</td></tr>
+    <tr><td><code>gh-aw.work_queue.work.id</code></td><td>string</td><td>Work ID when the operation committed transitions for exactly one Work.</td></tr>
+    <tr><td><code>gh-aw.work_queue.dispatch.id</code></td><td>string</td><td>Dispatch ID of that Work's latest transition, when known.</td></tr>
+    <tr><td><code>gh-aw.work_queue.work.attempts</code></td><td>int</td><td>That Work's count of cancelled Claims after the operation.</td></tr>
   </tbody>
 </table>
 

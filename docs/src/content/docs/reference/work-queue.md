@@ -348,9 +348,11 @@ Attributes use the `gh-aw.work_queue.` prefix. `queue.id` is a SHA-256 digest of
 | `claims.open`, `dispatches.reserved`, `dispatches.started`, `dispatches.bound` | Open Claims and non-closed Dispatches by state |
 | `publication.attempts`, `publication.conflict`, `publication.ambiguous`, `publication.commits`, `publication.recovered` | Compare-and-swap attempts, ref conflicts, ambiguous writes, new commits, and requests found already committed |
 | `committed.<kind>` | Newly committed `Work`, `Claim`, `Dispatch`, `Bound`, `Completion`, `ClaimCancellation`, `WorkCancellation`, and `Release` operations |
+| `transitions`, `transitions.count`, `transitions.truncated` | JSON list (first 24) of the committed operations, each with `kind`, `work_id`, `dispatch_id`, `attempts`, `pool`, and commit time `at`; total count; whether the list was cut |
+| `work.id`, `dispatch.id`, `work.attempts` | Set when the operation committed transitions for exactly one Work; `work.attempts` is the Work's count of cancelled Claims |
 | `error.type` | Allowlisted error category, never raw provider messages |
 
-These are span attributes, not sampled metrics. Group by `queue.id` and use the latest span; never sum counts across spans. Queue telemetry excludes payloads, effects, and Work, Claim, Dispatch, and request IDs. Dispatch-next spans also carry `pool`.
+These are span attributes, not sampled metrics. Group by `queue.id` and use the latest span; never sum counts across spans. Queue telemetry excludes payloads, effects, and request IDs. Work and Dispatch IDs (opaque digests) appear only on spans of operations that committed transitions, so a backend can follow one Work across attempts and runs; metrics never carry them. Dispatch-next spans also carry `pool`.
 
 ### Queue metrics
 
@@ -361,14 +363,14 @@ When [OTLP metrics](/gh-aw/reference/open-telemetry/) are enabled, each observed
 | `gh_aw.work_queue.work` | gauge `{work}` | `pool`, `state` | Work by `available`, `claimed`, `completed`, `cancelled` |
 | `gh_aw.work_queue.dispatches` | gauge `{dispatch}` | `pool`, `state` | Busy Dispatches by `reserved`, `started`, `bound` |
 | `gh_aw.work_queue.capacity` | gauge `{dispatch}` | `pool` | Compiled pool `concurrency` |
-| `gh_aw.work_queue.oldest_available.age` | gauge `s` | `pool` | Age of the oldest available Work admitted since the last checkpoint; `0` when none is known |
+| `gh_aw.work_queue.oldest_available.age` | gauge `s` | `pool`, `age.lower_bound` | Age of the oldest available Work; `0` when none is known. `age.lower_bound` is `"true"` when that Work predates the last checkpoint and the checkpoint time stands in for its admission time |
 | `gh_aw.work_queue.wait.duration` | histogram `s` | `pool` | Work admission to Claim |
 | `gh_aw.work_queue.service.duration` | histogram `s` | `pool`, `outcome` | Claim to `completed`, `cancelled`, or `released` |
 | `gh_aw.work_queue.transitions` | counter `{transition}` | `kind`, `pool`, `reason` | Committed operations; `reason` is the cancellation or release reason, or `none` |
 
-Utilization is `sum(dispatches) / capacity` per pool. Checkpoints drop older commit times, so ages and waits cover Work admitted after the latest checkpoint.
+Utilization is `sum(dispatches) / capacity` per pool. Checkpoints drop older commit times, so waits cover only Work admitted after the latest checkpoint, and the oldest age of earlier Work is a lower bound.
 
-When the dispatcher has a valid trace, worker launches carry `aw_context` with `otel_trace_id` and `otel_parent_span_id`, so the worker run joins the dispatcher's trace. Claim authority still comes only from `work_queue_assignment`.
+When the dispatcher has a valid trace, worker launches carry `aw_context` with `otel_trace_id` and `otel_parent_span_id`, so the worker run joins the dispatcher's trace, and with the dispatcher's `episode_id` and `hop_id` as parent, so the worker is the next hop of the dispatcher's episode. The dispatcher's triggering item is not relayed. Claim authority still comes only from `work_queue_assignment`.
 
 ## Diagnostics
 

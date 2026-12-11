@@ -17,7 +17,7 @@ const { dependencyKey, resolveDependencies, resolveExternalEdges } = require("./
 const { DEFAULT_INTENT_PATH } = require("./work_queue_mcp_server.cjs");
 const { blockedReceipt, controlResult } = require("./work_queue_control_receipts.cjs");
 const { isStagedMode } = require("./safe_output_helpers.cjs");
-const { resolveWorkQueueRuntime } = require("./aw_context.cjs");
+const { buildWorkflowCallId, readInboundAwContext, resolveParentHopId, resolveWorkQueueRuntime } = require("./aw_context.cjs");
 
 const MISSING_INTENTS = "Work queue dispatcher produced no control intents; inspect the preparation step and tool-denial logs.";
 
@@ -196,22 +196,41 @@ function allowedWorkerWorkflows(config) {
 }
 
 /**
- * Caller context that joins a worker run to the dispatcher's OpenTelemetry trace.
- * Omitted when the dispatcher has no valid trace, so launches without OTLP are unchanged.
- * The worker's Claim authority still comes only from `work_queue_assignment`.
+ * Caller lineage that joins a worker run to the dispatcher's OpenTelemetry trace and
+ * gh-aw episode (the worker becomes the next hop). Omitted when the dispatcher has no
+ * valid trace, so launches without OTLP are unchanged. Only lineage is relayed: the
+ * dispatcher's triggering item and comment are not the Work's subject. The worker's
+ * Claim authority still comes only from `work_queue_assignment`.
  * @returns {{aw_context?: string}}
  */
 function launchTraceContext(context) {
   const traceId = (process.env.GITHUB_AW_OTEL_TRACE_ID || "").trim().toLowerCase();
   if (!/^[a-f0-9]{32}$/.test(traceId) || /^0{32}$/.test(traceId)) return {};
   const spanId = (process.env.GITHUB_AW_OTEL_PARENT_SPAN_ID || "").trim().toLowerCase();
+  const text = value => (typeof value === "string" ? value.trim() : "");
+  const repo = `${context.repo.owner}/${context.repo.repo}`;
+  const runId = String(context.runId ?? process.env.GITHUB_RUN_ID ?? "");
+  const runAttempt = String(process.env.GITHUB_RUN_ATTEMPT ?? "1");
+  const workflowRef = process.env.GITHUB_WORKFLOW_REF ?? "";
+  const hopId = buildWorkflowCallId(runId, runAttempt, workflowRef);
+  const inherited = readInboundAwContext(context.payload);
+  const inheritedHop = text(inherited?.hop_id) || text(inherited?.workflow_call_id);
+  const parentHopId = resolveParentHopId(inherited, hopId);
   return {
     aw_context: JSON.stringify({
-      repo: `${context.repo.owner}/${context.repo.repo}`,
-      run_id: String(context.runId ?? process.env.GITHUB_RUN_ID ?? ""),
-      run_attempt: String(process.env.GITHUB_RUN_ATTEMPT ?? "1"),
-      workflow_id: process.env.GITHUB_WORKFLOW_REF ?? "",
+      repo,
+      run_id: runId,
+      run_attempt: runAttempt,
+      workflow_id: workflowRef,
       event_type: context.eventName ?? "",
+      episode_id: text(inherited?.episode_id) || inheritedHop || hopId,
+      hop_id: hopId,
+      parent_hop_id: parentHopId,
+      workflow_call_id: hopId,
+      origin_event: text(inherited?.origin_event) || text(inherited?.event_type) || (context.eventName ?? ""),
+      root_repo: text(inherited?.root_repo) || text(inherited?.repo) || repo,
+      root_workflow_id: text(inherited?.root_workflow_id) || text(inherited?.workflow_id) || workflowRef,
+      root_run_id: text(inherited?.root_run_id) || text(inherited?.run_id) || runId,
       otel_trace_id: traceId,
       otel_parent_span_id: /^[a-f0-9]{16}$/.test(spanId) ? spanId : "",
     }),
