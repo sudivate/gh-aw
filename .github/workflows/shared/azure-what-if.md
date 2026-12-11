@@ -74,7 +74,8 @@ jobs:
       WI_LOCATION: ${{ github.aw.import-inputs.location }}
       WI_PARAMETERS: ${{ github.aw.import-inputs.parameters }}
       WI_SUB: ${{ github.aw.import-inputs.azure-subscription-id }}
-      WI_OUT: ${{ runner.temp }}/azure-what-if
+      # runner.temp is unavailable in job-level env, so each step reads $RUNNER_TEMP.
+      WI_DIR: azure-what-if
     steps:
       - name: Resolve pull request
         id: pr
@@ -110,6 +111,7 @@ jobs:
           AZURE_TENANT_ID: ${{ github.aw.import-inputs.azure-tenant-id }}
         run: |
           set -euo pipefail
+          WI_OUT="$RUNNER_TEMP/$WI_DIR"
           mkdir -p "$WI_OUT"
           export AZURE_CONFIG_DIR="$RUNNER_TEMP/azure-what-if-config"
           trap 'az logout >/dev/null 2>&1 || true; rm -rf "$AZURE_CONFIG_DIR"' EXIT
@@ -153,6 +155,7 @@ jobs:
           WHATIF_OUTCOME: ${{ steps.whatif.outcome }}
         run: |
           set -euo pipefail
+          WI_OUT="$RUNNER_TEMP/$WI_DIR"
           mkdir -p "$WI_OUT"
           if [ "$SAME_REPO" != "true" ]; then
             echo '{"status":"skipped","reason":"Pull requests from forks are not evaluated","findings":[]}' > "$WI_OUT/summary.json"
@@ -229,14 +232,16 @@ jobs:
           { echo "verdict=$verdict"; echo "high=$high"; echo "medium=$medium"; echo "status=$status"; } >> "$GITHUB_OUTPUT"
           echo "### Azure what-if: $status, verdict $verdict (high $high, medium $medium)" >> "$GITHUB_STEP_SUMMARY"
       - name: Report commit status
-        if: always() && github.aw.import-inputs.commit-status && steps.pr.outputs.head_sha != ''
+        if: always() && steps.pr.outputs.head_sha != ''
         env:
+          REPORT_STATUS: ${{ github.aw.import-inputs.commit-status }}
           HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
           VERDICT: ${{ steps.classify.outputs.verdict }}
           HIGH: ${{ steps.classify.outputs.high }}
           MEDIUM: ${{ steps.classify.outputs.medium }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
+          [ "$REPORT_STATUS" = "true" ] || exit 0
           state=success
           [ "$VERDICT" = "COMMENT" ] || state=failure
           gh api "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" -f state="$state" -f context=azure-what-if \
