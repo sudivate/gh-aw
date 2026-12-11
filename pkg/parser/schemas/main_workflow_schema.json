@@ -14362,6 +14362,10 @@
                   "type": "string",
                   "minLength": 1,
                   "description": "Optional Microsoft Entra user object ID recorded as the caller (user.id) on spans sent to azure-target agent365, so Microsoft Purview and the Microsoft 365 admin center can attribute runs to an accountable user such as the workflow owner. Workflow runs have no signed-in Entra user, so the caller is otherwise empty. Accepts a UUID or a GitHub Actions expression."
+                },
+                "azure-output-messages": {
+                  "type": "boolean",
+                  "description": "Opt in to exporting the agent's safe-output items (the issues, pull requests, and comments it asked to create, after secret redaction) to azure-target agent365 as gen_ai.output.messages, so Microsoft Purview can inspect what the agent produced. Defaults to false; content leaves GitHub when enabled."
                 }
               },
               "allOf": [
@@ -14415,6 +14419,20 @@
                 {
                   "if": {
                     "required": ["azure-user-id"]
+                  },
+                  "then": {
+                    "required": ["azure-target"],
+                    "properties": {
+                      "azure-target": { "const": "agent365" }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "azure-output-messages": { "const": true }
+                    },
+                    "required": ["azure-output-messages"]
                   },
                   "then": {
                     "required": ["azure-target"],

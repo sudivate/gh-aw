@@ -25673,6 +25673,14 @@ observability:
       # (optional)
       azure-user-id: "example-value"
 
+      # Opt in to exporting the agent's safe-output items (the issues, pull
+      # requests, and comments it asked to create, after secret redaction) to
+      # azure-target agent365 as gen_ai.output.messages, so Microsoft Purview can
+      # inspect what the agent produced. Defaults to false; content leaves GitHub
+      # when enabled.
+      # (optional)
+      azure-output-messages: true
+
   # Format 2: Disable compiler-managed OTLP configuration, including defaults and
   # imported settings, when set in the main workflow.
   otlp: false

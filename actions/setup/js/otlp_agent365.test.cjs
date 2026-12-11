@@ -96,6 +96,30 @@ describe("shapeAgent365Payload", () => {
     expect(noUser["user.id"]).toBeUndefined();
   });
 
+  it("exports safe-output items as output_messages only when opted in", () => {
+    const input = payload([span("1111111111111111"), span("2222222222222222", "1111111111111111", [{ key: "gen_ai.operation.name", value: { stringValue: "chat" } }])]);
+    const items = [{ type: "create_issue", title: "Leak", body: "card 4111 1111 1111 1111", labels: ["a"] }, "bad", { type: "noop", message: "" }];
+    let reads = 0;
+    const read = () => (reads++, items);
+    expect(shapeAgent365Payload(input, route, env, read).operations).toEqual({ invoke_agent: 1, chat: 1 });
+    expect(reads).toBe(0);
+
+    const shaped = shapeAgent365Payload(input, route, { ...env, GH_AW_OTLP_AGENT365_OUTPUT_MESSAGES: "true" }, read);
+    expect(shaped.operations).toEqual({ invoke_agent: 1, chat: 1, output_messages: 1 });
+    const out = spansOf(shaped.bodies[0])[2];
+    expect(out.name).toBe("output_messages");
+    expect(out.parentSpanId).toBe("1111111111111111");
+    expect(out.spanId).toMatch(/^[0-9a-f]{16}$/);
+    const attrs = attrsOf(out);
+    expect(attrs["microsoft.tenant.id"]).toEqual({ stringValue: "tenant-a" });
+    expect(JSON.parse(attrs["gen_ai.output.messages"].stringValue)).toEqual([
+      { role: "assistant", content: 'create_issue\ntitle: Leak\nbody: card 4111 1111 1111 1111\nlabels: ["a"]' },
+      { role: "assistant", content: "noop" },
+    ]);
+
+    expect(shapeAgent365Payload(input, route, { ...env, GH_AW_OTLP_AGENT365_OUTPUT_MESSAGES: "true" }, () => []).operations).toEqual({ invoke_agent: 1, chat: 1 });
+  });
+
   it("splits requests at the 1 MB limit and skips single oversized spans", () => {
     const big = "x".repeat(AGENT365_MAX_BODY_BYTES / 2);
     const input = payload([

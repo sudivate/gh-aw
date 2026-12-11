@@ -374,3 +374,16 @@ func TestOTLPAgent365UserID(t *testing.T) {
 	assert.Equal(t, "\n  GH_AW_OTLP_AGENT365_USER_ID: \"${{ vars.AGENT365_USER_ID }}\"", buildOTLPAgent365EnvLines(data, ""))
 	assert.Empty(t, buildOTLPAgent365EnvLines(data, "GH_AW_OTLP_AGENT365_USER_ID: x\n"))
 }
+
+func TestOTLPAgent365OutputMessages(t *testing.T) {
+	route := "https://agent365.svc.cloud.microsoft/observabilityService/tenants/" + testOTLPAzureTenantID + "/otlp/agents/" + testOTLPAzureClientID + "/traces?api-version=1"
+	newData := func(target, endpoint string, enabled bool) *WorkflowData {
+		identity := map[string]any{"provider": "azure", "azure-tenant-id": testOTLPAzureTenantID, "azure-client-id": testOTLPAzureClientID, "azure-target": target, "azure-output-messages": enabled}
+		return &WorkflowData{RawFrontmatter: map[string]any{"observability": map[string]any{"otlp": map[string]any{"workload-identity": identity, "endpoint": endpoint}}}}
+	}
+	require.NoError(t, validateOTLPWorkloadIdentity(newData("agent365", route, true)))
+	require.ErrorContains(t, validateOTLPWorkloadIdentity(newData("", "https://dce.ingest.monitor.azure.com", true)), "azure-output-messages requires azure-target: agent365")
+
+	assert.Contains(t, buildOTLPAgent365EnvLines(newData("agent365", route, true), ""), "GH_AW_OTLP_AGENT365_OUTPUT_MESSAGES:")
+	assert.Empty(t, buildOTLPAgent365EnvLines(newData("agent365", route, false), ""))
+}

@@ -27,6 +27,51 @@ const AGENT365_CLIENT_ADDRESS = "0.0.0.0";
 
 const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
+const AGENT365_AGENT_OUTPUT_PATH = "/tmp/gh-aw/agent_output.json";
+
+/** Keeps the output_messages span well under the 1 MB request limit. */
+const AGENT365_OUTPUT_ITEM_MAX_CHARS = 32 * 1024;
+const AGENT365_OUTPUT_TOTAL_MAX_CHARS = 256 * 1024;
+
+/**
+ * @returns {unknown[]}
+ */
+function readAgentOutputItems() {
+  try {
+    const parsed = JSON.parse(require("fs").readFileSync(AGENT365_AGENT_OUTPUT_PATH, "utf8"));
+    return Array.isArray(parsed?.items) ? parsed.items : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Render safe-output items as Agent 365 assistant messages: one message per
+ * item, with its type on the first line and each field on its own line.
+ * @param {unknown[]} items
+ * @returns {string} JSON-encoded gen_ai.output.messages value, or "" when there is nothing to send.
+ */
+function agent365OutputMessages(items) {
+  /** @type {{ role: string, content: string }[]} */
+  const messages = [];
+  let total = 0;
+  for (const item of items) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const { type, ...fields } = /** @type {Record<string, unknown>} */ item;
+    const lines = [String(type || "output")];
+    for (const [key, value] of Object.entries(fields)) {
+      if (value === undefined || value === null || value === "") continue;
+      lines.push(`${key}: ${typeof value === "string" ? value : JSON.stringify(value)}`);
+    }
+    let content = lines.join("\n");
+    if (content.length > AGENT365_OUTPUT_ITEM_MAX_CHARS) content = content.slice(0, AGENT365_OUTPUT_ITEM_MAX_CHARS) + "…[truncated]";
+    if (total + content.length > AGENT365_OUTPUT_TOTAL_MAX_CHARS) break;
+    total += content.length;
+    messages.push({ role: "assistant", content });
+  }
+  return messages.length ? JSON.stringify(messages) : "";
+}
+
 /**
  * @param {string} base - Endpoint without query string or fragment.
  * @returns {{ tenantId: string, agentId: string } | null}
@@ -162,11 +207,13 @@ function agent365RunAttributes(route, env) {
  * @param {any} payload - Sanitized OTLP JSON trace payload.
  * @param {{ tenantId: string, agentId: string }} route
  * @param {NodeJS.ProcessEnv} [env]
+ * @param {() => unknown[]} [readOutputItems] - Safe-output items; read only when GH_AW_OTLP_AGENT365_OUTPUT_MESSAGES is "true".
  * @returns {{ bodies: string[], dropped: number, oversized: number, operations: Record<string, number> }}
  */
-function shapeAgent365Payload(payload, route, env = process.env) {
+function shapeAgent365Payload(payload, route, env = process.env, readOutputItems = readAgentOutputItems) {
   const runAttrs = agent365RunAttributes(route, env);
   const serverAddress = agent365ServerAddress(env);
+  let outputMessagesPending = env.GH_AW_OTLP_AGENT365_OUTPUT_MESSAGES === "true";
   /** @type {{ resource: any, scope: any, span: any }[]} */
   const kept = [];
   let dropped = 0;
@@ -201,6 +248,34 @@ function shapeAgent365Payload(payload, route, env = process.env) {
             : {}),
         };
         kept.push({ resource, scope, span: shaped });
+        // The agent job's chat span marks the end of the agent's work; its
+        // safe outputs become one output_messages span under the same parent.
+        if (op === "chat" && outputMessagesPending && shaped.parentSpanId) {
+          outputMessagesPending = false;
+          const messages = agent365OutputMessages(readOutputItems());
+          if (messages) {
+            const outAttrs = new Map(runAttrs);
+            outAttrs.set("gen_ai.operation.name", "output_messages");
+            outAttrs.set("gen_ai.output.messages", messages);
+            outAttrs.set("server.address", attrs.get("server.address") || serverAddress);
+            outAttrs.set("server.port", attrs.get("server.port") || "443");
+            kept.push({
+              resource,
+              scope,
+              span: {
+                traceId: shaped.traceId,
+                spanId: require("crypto").createHash("sha256").update(`${shaped.spanId}:output_messages`).digest("hex").slice(0, 16),
+                parentSpanId: shaped.parentSpanId,
+                name: "output_messages",
+                kind: 1,
+                startTimeUnixNano: shaped.endTimeUnixNano,
+                endTimeUnixNano: shaped.endTimeUnixNano,
+                attributes: fromStringAttributes(outAttrs),
+                status: { code: 1 },
+              },
+            });
+          }
+        }
       }
     }
   }

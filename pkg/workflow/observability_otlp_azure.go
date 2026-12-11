@@ -226,6 +226,9 @@ func validateOTLPAzureWorkloadIdentity(data *WorkflowData, identity *OTLPWorkloa
 			return errors.New("observability.otlp.workload-identity.azure-user-id must be a Microsoft Entra user object ID (UUID) or a GitHub Actions expression; example: azure-user-id: ${{ vars.AGENT365_USER_ID }}")
 		}
 	}
+	if identity.AzureOutputMessages && !otlpAzureTargetIsAgent365(identity) {
+		return errors.New("observability.otlp.workload-identity.azure-output-messages requires azure-target: agent365")
+	}
 	if otlpAzureTargetIsAgent365(identity) {
 		return validateOTLPAgent365Endpoints(data, identity, cloudName)
 	}
@@ -278,6 +281,9 @@ func buildOTLPAgent365EnvLines(workflowData *WorkflowData, existingEnv string) s
 	}
 	if userID := strings.TrimSpace(identity.AzureUserID); userID != "" && !workflowEnvHasKey(existingEnv, "GH_AW_OTLP_AGENT365_USER_ID") {
 		lines += "\n" + strings.TrimSuffix(formatYAMLEnv("  ", "GH_AW_OTLP_AGENT365_USER_ID", userID), "\n")
+	}
+	if identity.AzureOutputMessages && !workflowEnvHasKey(existingEnv, "GH_AW_OTLP_AGENT365_OUTPUT_MESSAGES") {
+		lines += "\n" + strings.TrimSuffix(formatYAMLEnv("  ", "GH_AW_OTLP_AGENT365_OUTPUT_MESSAGES", "true"), "\n")
 	}
 	return lines
 }

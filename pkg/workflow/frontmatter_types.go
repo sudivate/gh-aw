@@ -281,6 +281,9 @@ type OTLPWorkloadIdentityConfig struct {
 	// AzureUserID is an optional Entra user object ID recorded as the Agent 365
 	// caller (user.id); workflow runs have no signed-in Entra user.
 	AzureUserID string `json:"azure-user-id,omitempty"`
+	// AzureOutputMessages opts in to exporting the agent's safe-output items to
+	// Agent 365 as gen_ai.output.messages so Microsoft Purview can inspect them.
+	AzureOutputMessages bool `json:"azure-output-messages,omitempty"`
 }
 
 // OTLPConfig holds configuration for OTLP (OpenTelemetry Protocol) trace export.
