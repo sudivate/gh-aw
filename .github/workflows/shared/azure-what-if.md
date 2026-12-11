@@ -160,34 +160,59 @@ jobs:
             echo '{"status":"error","reason":"what-if failed; see the azure_what_if job log","findings":[]}' > "$WI_OUT/summary.json"
           else
             # Keep paths and change types. Keep only short scalar values, and never values under secret-like paths.
-            norm='[.changes[] | {
+            # Create has no delta, so its scalar properties become Create paths (capped at 100 per resource).
+            norm='def scalar: if type == "object" or type == "array" then "<complex>" else (tostring | .[:200]) end;
+              def redact: if (.path | test("key|secret|token|password|connectionstring|credential"; "i"))
+                then {path, propertyChangeType} else . end;
+              [.changes[] | {
               resource: (.resourceId | split("/providers/") | if length > 1 then .[-1] else .[0] end),
               type: ((.after // .before // {}).type // ""),
               changeType,
               role: (((.after // {}).properties.roleDefinitionId // "") | split("/")[-1]),
-              paths: [(.delta // [])[] | .. | objects | select(has("path") and has("propertyChangeType"))
-                | {path, propertyChangeType} + (if (.path | test("key|secret|token|password|connectionstring|credential"; "i")) then {}
-                  else {before: (.before | if type == "object" or type == "array" then "<complex>" else (tostring | .[:200]) end),
-                        after: (.after | if type == "object" or type == "array" then "<complex>" else (tostring | .[:200]) end)} end)]
+              paths: (if .changeType == "Create" and ((.delta // []) | length) == 0 then
+                  [(.after.properties // {}) | paths(scalars) as $p
+                    | {path: (["properties"] + ($p | map(tostring)) | join(".")), propertyChangeType: "Create",
+                       after: (getpath($p) | scalar)}][:100]
+                else
+                  [(.delta // [])[] | .. | objects | select(has("path") and has("propertyChangeType"))
+                    | {path, propertyChangeType, before: (.before | scalar), after: (.after | scalar)}]
+                end | map(redact))
             }]'
             jq "$norm" "$RUNNER_TEMP/wi-base.json" > "$RUNNER_TEMP/base-norm.json"
             jq "$norm" "$RUNNER_TEMP/wi-head.json" > "$RUNNER_TEMP/head-norm.json"
             jq -n --slurpfile b "$RUNNER_TEMP/base-norm.json" --slurpfile h "$RUNNER_TEMP/head-norm.json" '
               def privileged: test("^(8e3af657-a8ff-443c-a75c-2fe8c4bcb635|b24988ac-6180-42ff-ab87-1f8bb36b7c4c|18d7d88d-d35d-4ee4-a6df-ef3d3a1d1a0a)$");
               def exposure: test("publicNetworkAccess|networkAcls|allowBlobPublicAccess|securityRules|ipRules|external|allowInsecure|minimumTlsVersion|disableLocalAuth|httpsOnly|supportsHttpsTrafficOnly"; "i");
+              # A new property is risky only when its value opens access; any change to an existing one is.
+              def opens: (.after // "" | tostring) as $v
+                | if (.path | test("httpsOnly|supportsHttpsTrafficOnly|disableLocalAuth"; "i")) then $v == "false"
+                  else $v | test("^(Enabled|true|\\*|Internet|Any|0\\.0\\.0\\.0/0|TLS1_0|TLS1_1)$"; "i") end;
+              def exposed: (.path | exposure) and (.propertyChangeType != "Create" or opens);
               def risk:
                 if .changeType == "Delete" then {severity: "high", rule: "delete"}
                 elif (.resource | test("roleAssignments|roleDefinitions"; "i")) and (.changeType | IN("Create", "Modify")) then
                   if (.role | privileged) then {severity: "high", rule: "privileged-role"} else {severity: "medium", rule: "role-assignment"} end
-                elif any(.paths[]; .path | exposure) then {severity: "high", rule: "network-or-security"}
+                elif any(.paths[]; exposed) then {severity: "high", rule: "network-or-security"}
                 elif any(.paths[]; .path | test("sku|capacity|scale|replicas|retention"; "i")) then {severity: "medium", rule: "sku-or-capacity"}
                 elif .changeType == "Create" then {severity: "low", rule: "create"}
                 else {severity: "low", rule: "modify"} end;
-              ($b[0] | map(select(.changeType != "Ignore") | .resource)) as $live
-              | ($h[0] - $b[0] | map(select(.changeType != "NoChange" and .changeType != "Ignore") | . + risk)) as $changed
-              | ($h[0] | map(select(.changeType == "Ignore" and (.resource | IN($live[]))))
-                 | map(. + {severity: (if (.resource | test("alert|diagnostic|scheduledQueryRules|actionGroups|locks"; "i")) then "high" else "medium" end),
-                            rule: "removed-from-template"})) as $removed
+              ($b[0] | map({key: .resource, value: .}) | from_entries) as $base
+              | ($h[0] | map(.resource)) as $headResources
+              | ($b[0] | map(select(.changeType != "Ignore") | .resource)) as $live
+              # Report only what this pull request changes: drop entries identical to base, and
+              # for resources new on both sides keep only the properties that differ.
+              | ($h[0] | map(select(. != $base[.resource]))
+                 | map(if .changeType == "Create" and $base[.resource].changeType == "Create"
+                       then .paths -= $base[.resource].paths else . end)
+                 | map(select(.changeType != "NoChange" and .changeType != "Ignore")
+                       | select(.changeType != "Create" or $base[.resource].changeType != "Create" or (.paths | length) > 0)
+                       | . + risk)) as $changed
+              # Removed: live at base, then ignored at head (deployed) or gone from the head plan (not yet deployed).
+              | ($h[0] | map({key: .resource, value: .changeType}) | from_entries) as $headType
+              | ($live | unique | map(select($headType[.] == null or $headType[.] == "Ignore"))
+                 | map($base[.] | {resource, type, changeType: "Remove", role, paths: []}
+                       + {severity: (if (.resource | test("alert|diagnostic|scheduledQueryRules|actionGroups|locks"; "i")) then "high" else "medium" end),
+                          rule: "removed-from-template"})) as $removed
               | ($changed + $removed) as $f
               | {status: "ok", findings: $f[:50], truncated: ($f | length > 50),
                  counts: {high: ($f | map(select(.severity == "high")) | length),
