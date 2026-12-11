@@ -123,6 +123,18 @@ describe("createPrReviewBufferRegistry", () => {
     buf.setReviewMetadata("body", "COMMENT");
     expect(buf.hasReviewMetadata()).toBe(true);
   });
+
+  it("setDefaultEventFloor applies to existing and newly created buffers", () => {
+    const registry = createPrReviewBufferRegistry();
+    const existing = registry.getOrCreate("o/r", 1);
+    const spy = vi.spyOn(existing, "setEventFloor");
+    registry.setDefaultEventFloor("REQUEST_CHANGES");
+    expect(spy).toHaveBeenCalledWith("REQUEST_CHANGES");
+    expect(global.core.info).toHaveBeenCalledWith("PR review event floor set to REQUEST_CHANGES");
+    global.core.info.mockClear();
+    registry.getOrCreate("o/r", 2);
+    expect(global.core.info).toHaveBeenCalledWith("PR review event floor set to REQUEST_CHANGES");
+  });
 });
 
 describe("pr_review_buffer (factory pattern)", () => {
@@ -1120,6 +1132,59 @@ describe("pr_review_buffer (factory pattern)", () => {
       expect(callArgs.body).toContain("LGTM\\! Approving this change.");
       // No comments array when empty
       expect(callArgs.comments).toBeUndefined();
+    });
+
+    describe("event-floor", () => {
+      const reviewContext = { repo: "owner/repo", repoParts: { owner: "owner", repo: "repo" }, pullRequestNumber: 42, pullRequest: { head: { sha: "abc123" } } };
+      beforeEach(() => {
+        buffer.setReviewContext(reviewContext);
+        mockGithub.rest.pulls.createReview.mockResolvedValue({ data: { id: 700, html_url: "https://github.com/owner/repo/pull/42#pullrequestreview-700" } });
+      });
+
+      it.each([
+        ["COMMENT", "REQUEST_CHANGES", "REQUEST_CHANGES"],
+        ["APPROVE", "COMMENT", "COMMENT"],
+        ["APPROVE", "REQUEST_CHANGES", "REQUEST_CHANGES"],
+      ])("raises %s to the %s floor and explains the change", async (requested, floor, expected) => {
+        buffer.setEventFloor(floor);
+        buffer.setReviewMetadata("Agent summary.", requested);
+        const result = await buffer.submitReview();
+        expect(result).toMatchObject({ success: true, event: expected });
+        const { event, body } = mockGithub.rest.pulls.createReview.mock.calls[0][0];
+        expect(event).toBe(expected);
+        expect(body).toContain(`raised from \`${requested}\` to \`${expected}\``);
+        expect(body).toContain("Agent summary.");
+      });
+
+      it.each([
+        ["REQUEST_CHANGES", "COMMENT"],
+        ["COMMENT", ""],
+        ["APPROVE", "none"],
+      ])("keeps %s when the floor (%s) is not stronger", async (requested, floor) => {
+        buffer.setEventFloor(floor);
+        buffer.setReviewMetadata("Agent summary.", requested);
+        await buffer.submitReview();
+        const { event, body } = mockGithub.rest.pulls.createReview.mock.calls[0][0];
+        expect(event).toBe(requested);
+        expect(body).not.toContain("event-floor");
+      });
+
+      it("raises an inline-comment-only review", async () => {
+        buffer.setEventFloor("REQUEST_CHANGES");
+        buffer.addComment({ path: "infra/main.bicep", line: 3, body: "Deletes the storage account" });
+        await buffer.submitReview();
+        const { event, body } = mockGithub.rest.pulls.createReview.mock.calls[0][0];
+        expect(event).toBe("REQUEST_CHANGES");
+        expect(body).toContain("raised from `COMMENT` to `REQUEST_CHANGES`");
+      });
+
+      it("fails closed to REQUEST_CHANGES for an unrecognized floor", async () => {
+        buffer.setEventFloor("block-please");
+        buffer.setReviewMetadata("Agent summary.", "APPROVE");
+        await buffer.submitReview();
+        expect(mockGithub.rest.pulls.createReview.mock.calls[0][0].event).toBe("REQUEST_CHANGES");
+        expect(mockCore.warning).toHaveBeenCalledWith(expect.stringContaining("block-please"));
+      });
     });
 
     it("should preserve hidden reference definitions in the submitted review body", async () => {

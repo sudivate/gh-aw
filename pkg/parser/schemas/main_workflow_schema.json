@@ -9293,6 +9293,12 @@
                   "type": "string",
                   "description": "Pin the review to this specific commit SHA. When set, the review is attributed to this commit instead of the current PR head. GitHub will mark the review as outdated if the PR head has since moved."
                 },
+                "event-floor": {
+                  "type": "string",
+                  "pattern": "^([Nn][Oo][Nn][Ee]|[Cc][Oo][Mm][Mm][Ee][Nn][Tt]|[Rr][Ee][Qq][Uu][Ee][Ss][Tt]_[Cc][Hh][Aa][Nn][Gg][Ee][Ss])$|^\\$\\{\\{[\\s\\S]*\\}\\}$",
+                  "description": "Minimum review event, enforced by the safe-output handler at submission. A weaker agent event is raised to the floor (APPROVE < COMMENT < REQUEST_CHANGES), and the review body notes the change. Accepts none, COMMENT, REQUEST_CHANGES, or a GitHub Actions expression such as ${{ needs.what_if.outputs.verdict }} from a deterministic custom job (that job is added to safe_outputs needs automatically). At runtime an empty value disables the floor and an unrecognized value fails closed to REQUEST_CHANGES. Applies to reviews the run publishes, including inline-comment-only reviews.",
+                  "examples": ["REQUEST_CHANGES", "${{ needs.what_if.outputs.verdict }}"]
+                },
                 "require-fresh-snapshot": {
                   "type": "boolean",
                   "description": "Require the triggering pull request's head and base SHAs to still match at publication, and skip duplicate submitted reviews for the same workflow and snapshot. Applies to the entire buffered review."

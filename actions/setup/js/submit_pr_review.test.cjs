@@ -848,6 +848,16 @@ describe("submit_pr_review multi-buffer (registry mode)", () => {
     expect(entries[0].prNumber).toBe(7);
   });
 
+  it("applies the configured event_floor to registry buffers without widening allowed_events", async () => {
+    const registry = createPrReviewBufferRegistry();
+    const { main } = require("./submit_pr_review.cjs");
+    const handler = await main({ max: 5, target: "*", allowed_events: ["COMMENT"], event_floor: "request_changes", _prReviewBufferRegistry: registry });
+
+    expect((await handler({ body: "Agent asked to block", event: "REQUEST_CHANGES", pull_request_number: 3 }, {})).success).toBe(false);
+    expect((await handler({ body: "Agent summary", event: "COMMENT", pull_request_number: 4 }, {})).success).toBe(true);
+    expect(global.core.info).toHaveBeenCalledWith("PR review event floor set to REQUEST_CHANGES");
+  });
+
   it("returns a skipped result when triggering target is outside PR context in registry mode", async () => {
     // workflow_dispatch with target:triggering => soft skip because no PR context exists
     const registry = createPrReviewBufferRegistry();

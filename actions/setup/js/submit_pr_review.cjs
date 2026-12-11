@@ -11,6 +11,7 @@ const { createAuthenticatedGitHubClient } = require("./handler_auth.cjs");
 const { getErrorMessage } = require("./error_helpers.cjs");
 const { parseBoolTemplatable } = require("./templatable.cjs");
 const { buildWorkflowRunUrl } = require("./workflow_metadata_helpers.cjs");
+const { normalizeEventFloor } = require("./pr_review_buffer.cjs");
 
 /** @type {string} Safe output type handled by this module */
 const HANDLER_TYPE = "submit_pull_request_review";
@@ -94,6 +95,18 @@ async function main(config = {}) {
       registry.setDefaultSupersedeOlderReviews(true);
     } else if (typeof legacyBuffer.setSupersedeOlderReviews === "function") {
       legacyBuffer.setSupersedeOlderReviews(true);
+    }
+  }
+
+  if (config.event_floor !== undefined) {
+    const eventFloor = normalizeEventFloor(config.event_floor);
+    if (eventFloor) {
+      core.info(`submit_pull_request_review: event-floor is ${eventFloor}; weaker review events will be raised`);
+      if (registry) {
+        registry.setDefaultEventFloor(eventFloor);
+      } else if (typeof legacyBuffer.setEventFloor === "function") {
+        legacyBuffer.setEventFloor(eventFloor);
+      }
     }
   }
 

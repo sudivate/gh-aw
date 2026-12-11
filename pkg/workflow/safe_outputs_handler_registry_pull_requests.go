@@ -186,6 +186,7 @@ var pullRequestHandlerRegistry = map[string]handlerBuilder{
 			AddIfNotEmpty("required_title_prefix", c.RequiredTitlePrefix).AddIfNotEmpty("github-token", resolveHandlerGitHubToken(c.GitHubApp, "submit-pull-request-review", c.GitHubToken)).
 			AddStringPtr("footer", getEffectiveFooterString(c.Footer, cfg.Footer)).
 			AddIfNotEmpty("commit_id", c.CommitId).
+			AddTemplatableString("event_floor", c.EventFloor).
 			AddIfTrue("require_fresh_snapshot", c.RequireFreshSnapshot).
 			AddTemplatableBool("staged", templatableBoolPtrToStringPtr(c.Staged)).
 			Build()

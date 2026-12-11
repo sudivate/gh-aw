@@ -398,6 +398,7 @@ safe-outputs:
     footer: "always"               # "always", "none", or "if-body"
     required-labels: [automated]   # only submit review if PR has ALL these labels
     required-title-prefix: "[bot] " # only submit review if PR title starts with this prefix
+    event-floor: REQUEST_CHANGES   # minimum event; or ${{ needs.<job>.outputs.<name> }}
 ```
 
 Buffered inline comments satisfy safe-output dependencies only after the review is published. If GitHub returns partial or missing comment coordinates, the handler uses an optional identity lookup to preserve them. A comment whose identity cannot be matched uniquely has no `id` or `url` in the output, but it still counts as published. Comments filtered out before submission, or moved into a body-only fallback, do not count as published inline comments.
@@ -407,6 +408,33 @@ Use `allowed-events` to control review decisions (`APPROVE`, `COMMENT`, `REQUEST
 If you allow `REQUEST_CHANGES`, set `supersede-older-reviews: true` to dismiss older blocking reviews from the same workflow after posting a clean `COMMENT` review with no inline findings. Only reviews older than the clean replacement are eligible. A new blocking review, or one with inline findings, does not dismiss earlier findings. This is best-effort. It uses a review-body provenance marker even when the visible footer is disabled.
 
 With `target: "*"`, the agent must supply `pull_request_number` in each call, or the review fails. For cross-repository use, the agent can supply `repo`, which must match `target-repo` or appear in `allowed-repos`.
+
+### Enforce a minimum review event
+
+Set `event-floor` to stop the agent from publishing a weaker review than a deterministic check requires. At publication the handler raises a weaker event to the floor (`APPROVE` < `COMMENT` < `REQUEST_CHANGES`) and adds a note to the review body. A stronger agent event is kept. The value can be `none`, `COMMENT`, `REQUEST_CHANGES`, or an expression from a custom job. The compiler adds a job referenced by the expression to the `safe_outputs` job's `needs`.
+
+```aw wrap
+on:
+  pull_request:
+    paths: ["infra/**"]
+safe-outputs:
+  create-pull-request-review-comment:
+  submit-pull-request-review:
+    allowed-events: [COMMENT, REQUEST_CHANGES]
+    event-floor: ${{ needs.what_if.outputs.verdict }}
+jobs:
+  what_if:
+    runs-on: ubuntu-latest
+    outputs:
+      verdict: ${{ steps.classify.outputs.verdict }}
+    steps:
+      - id: classify
+        run: echo "verdict=REQUEST_CHANGES" >> "$GITHUB_OUTPUT"  # computed from tool output, not by the agent
+```
+
+`allowed-events` restricts only the event the agent requests. The floor can raise a review to an event outside that list. At runtime an empty value disables the floor, and an unrecognized value fails closed to `REQUEST_CHANGES`. The floor also applies to reviews that contain only inline comments.
+
+The floor changes only a review that is published. If the agent produces no review, nothing is posted. GitHub rejects `REQUEST_CHANGES` on the workflow account's own pull request, and the handler then retries the review as `COMMENT`. To block a merge, also report the deterministic result as a required commit status or check.
 
 ### Require a fresh review snapshot
 

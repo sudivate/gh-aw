@@ -323,6 +323,7 @@ outputs were applied.
       footer: "if-body"               # Optional: footer control ("always", "none", "if-body", default: "always")
       allowed-events: [COMMENT, REQUEST_CHANGES]  # Optional: restrict allowed review event types; omit to allow all (APPROVE, COMMENT, REQUEST_CHANGES)
       supersede-older-reviews: false  # Optional: dismiss older same-workflow blockers after a clean COMMENT review with no inline findings (default: false; best-effort)
+      event-floor: ${{ needs.what_if.outputs.verdict }}  # Optional: minimum event (none, COMMENT, REQUEST_CHANGES, or expression from a deterministic custom job; auto-added to needs). Weaker agent events are raised.
   ```
 
   **Footer Control**: The `footer` field controls when AI-generated footers appear in the PR review body. Values: `"always"` (default), `"none"`, `"if-body"` (only when body is non-empty). Boolean values supported: `true` → `"always"`, `false` → `"none"`. Useful for clean approval reviews — with `"if-body"`, approvals without explanatory text appear without a footer.

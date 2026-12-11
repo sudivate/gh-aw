@@ -4984,7 +4984,8 @@ or review bodies to returned or persisted decision evidence.
 9. **Fresh Snapshot**: When `require-fresh-snapshot` is `true`, publication MUST satisfy the fresh-snapshot requirements in [§7.0.4](#704-dependency-and-batch-processing-semantics).
 10. **Own-Pull-Request Fallback**: When GitHub rejects an `APPROVE` or `REQUEST_CHANGES` review because the reviewer authored the pull request, publication retries the review as `COMMENT`.
 11. **Supersede**: When `supersede-older-reviews` is enabled, publication of a `COMMENT` review with no inline comments MAY dismiss older `REQUEST_CHANGES` reviews from the same workflow. This step is best-effort and failures MUST NOT fail the review.
-12. **Staged Mode**: In staged mode the review MUST be previewed and MUST NOT be submitted.
+12. **Event Floor**: When `event-floor` resolves to `COMMENT` or `REQUEST_CHANGES`, publication MUST raise any weaker requested event (ordered `APPROVE` < `COMMENT` < `REQUEST_CHANGES`) to the floor and MUST add a note to the review body. `allowed-events` applies only to the requested event. An empty or `none` value MUST disable the floor; any other unrecognized resolved value MUST be treated as `REQUEST_CHANGES`. The floor applies to every review the buffer publishes, including reviews with only inline comments.
+13. **Staged Mode**: In staged mode the review MUST be previewed and MUST NOT be submitted.
 
 **Configuration Parameters**:
 
@@ -4997,6 +4998,7 @@ or review bodies to returned or persisted decision evidence.
 - `required-labels`: Labels that must ALL be present on the pull request for the review to be processed
 - `required-title-prefix`: Title prefix that the pull request MUST have for the review to be processed
 - `commit-id`: Commit SHA to which the review is attributed
+- `event-floor`: Minimum published event: `none`, `COMMENT`, `REQUEST_CHANGES`, or a GitHub Actions expression. The compiler MUST add custom jobs referenced by the expression to the safe-outputs job's `needs`.
 - `require-fresh-snapshot`: Literal boolean, default `false`. When `true`, publication MUST satisfy the fresh-snapshot requirements in [§7.0.4](#704-dependency-and-batch-processing-semantics).
 - `footer`: `"always"` (default), `"none"`, or `"if-body"`
 - `staged`: Staged mode override

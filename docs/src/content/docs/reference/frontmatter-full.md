@@ -12058,6 +12058,17 @@ safe-outputs:
     # (optional)
     commit-id: "example-value"
 
+    # Minimum review event, enforced by the safe-output handler at submission. A
+    # weaker agent event is raised to the floor (APPROVE < COMMENT < REQUEST_CHANGES),
+    # and the review body notes the change. Accepts none, COMMENT, REQUEST_CHANGES, or
+    # a GitHub Actions expression such as ${{ needs.what_if.outputs.verdict }} from a
+    # deterministic custom job (that job is added to safe_outputs needs
+    # automatically). At runtime an empty value disables the floor and an unrecognized
+    # value fails closed to REQUEST_CHANGES. Applies to reviews the run publishes,
+    # including inline-comment-only reviews.
+    # (optional)
+    event-floor: "example-value"
+
     # GitHub App authentication. Mints a short-lived installation access token via
     # actions/create-github-app-token. Mutually exclusive with github-token.
     # (optional)

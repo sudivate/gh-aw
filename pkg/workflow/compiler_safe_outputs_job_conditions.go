@@ -155,6 +155,18 @@ func (c *Compiler) buildSafeOutputsJobNeeds(data *WorkflowData, mainJobName stri
 			consolidatedSafeOutputsJobLog.Printf("Added explicit safe-outputs needs dependency to safe_outputs job: %s", need)
 		}
 	}
+	// An expression-valued event-floor (e.g. needs.what_if.outputs.verdict) is evaluated
+	// in this job, so the referenced custom job must be a direct dependency.
+	if data.SafeOutputs != nil && data.SafeOutputs.SubmitPullRequestReview != nil {
+		for _, need := range c.getReferencedCustomJobs(data.SafeOutputs.SubmitPullRequestReview.EventFloor, data.Jobs) {
+			if setutil.Contains(seenNeeds, need) {
+				continue
+			}
+			needs = append(needs, need)
+			seenNeeds[need] = struct{}{}
+			consolidatedSafeOutputsJobLog.Printf("Added event-floor custom job dependency to safe_outputs job: %s", need)
+		}
+	}
 	// If any message template references needs.pre_activation.outputs.*, add pre_activation
 	// as a dependency so that GitHub Actions can resolve the expression at runtime.
 	if data.SafeOutputs != nil && messagesContainPreActivationRef(data.SafeOutputs.Messages) {

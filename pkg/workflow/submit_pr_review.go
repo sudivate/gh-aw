@@ -20,8 +20,12 @@ type SubmitPullRequestReviewConfig struct {
 	AllowedEvents          []string `yaml:"allowed-events,omitempty"`          // Optional list of allowed review event types: APPROVE, COMMENT, REQUEST_CHANGES. If omitted, all event types are allowed.
 	SupersedeOlderReviews  bool     `yaml:"supersede-older-reviews,omitempty"` // When true, dismisses older same-workflow REQUEST_CHANGES reviews after a replacement review is posted.
 	CommitId               string   `yaml:"commit-id,omitempty"`               // When set, pins the review to this commit SHA instead of the current PR head.
+	EventFloor             string   `yaml:"event-floor,omitempty"`             // Minimum review event (none, COMMENT, REQUEST_CHANGES) or a GitHub Actions expression; weaker agent events are raised at submission.
 	RequireFreshSnapshot   bool     `yaml:"require-fresh-snapshot,omitempty"`
 }
+
+// validEventFloors lists literal event-floor values; expressions are resolved at runtime.
+var validEventFloors = map[string]struct{}{"NONE": {}, "COMMENT": {}, "REQUEST_CHANGES": {}}
 
 func (c *SafeOutputsConfig) requiresFreshReviewSnapshot() bool {
 	return (c.SubmitPullRequestReview != nil && c.SubmitPullRequestReview.RequireFreshSnapshot) ||
@@ -121,6 +125,23 @@ func (c *Compiler) parseSubmitPullRequestReviewConfig(outputMap map[string]any) 
 			if commitIdStr, ok := commitId.(string); ok {
 				config.CommitId = commitIdStr
 			}
+		}
+
+		if eventFloor, exists := configMap["event-floor"]; exists {
+			eventFloorStr, ok := eventFloor.(string)
+			if !ok {
+				submitPRReviewLog.Printf("Invalid event-floor value: must be a string")
+				return nil
+			}
+			eventFloorStr = strings.TrimSpace(eventFloorStr)
+			if !isExpression(eventFloorStr) {
+				eventFloorStr = strings.ToUpper(eventFloorStr)
+				if !setutil.Contains(validEventFloors, eventFloorStr) {
+					submitPRReviewLog.Printf("Invalid event-floor value: %s (must be none, COMMENT, REQUEST_CHANGES, or an expression)", eventFloorStr)
+					return nil
+				}
+			}
+			config.EventFloor = eventFloorStr
 		}
 
 		submitPRReviewLog.Printf("Parsed submit-pull-request-review config: max=%d, target=%s, target_repo=%s, allowed_events=%v, supersede_older_reviews=%t", templatableIntValue(config.Max), config.Target, config.TargetRepoSlug, config.AllowedEvents, config.SupersedeOlderReviews)

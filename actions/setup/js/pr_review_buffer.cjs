@@ -38,6 +38,35 @@ const SUPERSEDE_REVIEW_MESSAGE = "Superseded by updated review from same workflo
 const MAX_SUPERSEDE_REVIEW_PAGES = 10;
 const MAX_REVIEW_BODY_LENGTH = 65000;
 const DEFAULT_FALLBACK_EXCERPT_LENGTH = 500;
+
+/** @type {Record<string, number>} Review event strictness used by event-floor */
+const REVIEW_EVENT_RANK = { APPROVE: 0, COMMENT: 1, REQUEST_CHANGES: 2 };
+
+/**
+ * Normalize an event-floor value. Empty or "NONE" disables the floor. Any other
+ * value that is not COMMENT or REQUEST_CHANGES fails closed to REQUEST_CHANGES,
+ * because the floor usually comes from a deterministic job output.
+ * @param {unknown} value
+ * @returns {"" | "COMMENT" | "REQUEST_CHANGES"}
+ */
+function normalizeEventFloor(value) {
+  const floor = typeof value === "string" ? value.trim().toUpperCase() : "";
+  if (floor === "" || floor === "NONE") return "";
+  if (floor === "COMMENT" || floor === "REQUEST_CHANGES") return floor;
+  core.warning(`Invalid event-floor value "${String(value)}"; failing closed to REQUEST_CHANGES. Valid values: none, COMMENT, REQUEST_CHANGES`);
+  return "REQUEST_CHANGES";
+}
+
+/**
+ * Raise a review event to at least the configured floor.
+ * @param {string} event
+ * @param {string} floor
+ * @returns {string}
+ */
+function applyEventFloor(event, floor) {
+  if (!floor) return event;
+  return (REVIEW_EVENT_RANK[event] ?? 0) < REVIEW_EVENT_RANK[floor] ? floor : event;
+}
 // GitHub API message fragment returned when a PR is locked and review submission is rejected.
 // Must be lowercase — compared against errorMessage.toLowerCase() for case-insensitive matching.
 const LOCKED_PR_REVIEW_MESSAGE = "lock prevents review";
@@ -208,6 +237,9 @@ function createReviewBuffer(requireFreshSnapshot = false) {
   /** @type {Set<string>} */
   const configuredPins = new Set();
 
+  /** @type {"" | "COMMENT" | "REQUEST_CHANGES"} Minimum review event enforced at submission (event-floor). */
+  let eventFloor = "";
+
   /**
    * Best-effort execution-state capture.
    * When the installation token is out of quota, metadata collection should not
@@ -361,6 +393,17 @@ function createReviewBuffer(requireFreshSnapshot = false) {
   }
 
   /**
+   * Set the minimum review event enforced at submission time.
+   * @param {unknown} value - none, COMMENT, or REQUEST_CHANGES (invalid values fail closed)
+   */
+  function setEventFloor(value) {
+    eventFloor = normalizeEventFloor(value);
+    if (eventFloor) {
+      core.info(`PR review event floor set to ${eventFloor}`);
+    }
+  }
+
+  /**
    * Check if there are buffered comments to submit.
    * @returns {boolean}
    */
@@ -452,6 +495,13 @@ function createReviewBuffer(requireFreshSnapshot = false) {
     const bodyPrefix = [];
     /** @type {import("./report_ast.cjs").ReportBlock[]} */
     const bodySuffix = [];
+
+    const flooredEvent = applyEventFloor(event, eventFloor);
+    if (flooredEvent !== event) {
+      core.info(`Raising review event from ${event} to ${flooredEvent} (event-floor)`);
+      bodyPrefix.push(...parseReportMarkdown(`> [!IMPORTANT]\n> This review was raised from \`${event}\` to \`${flooredEvent}\` by the workflow's \`event-floor\` policy.`, { minimumHeadingLevel: 2, agentTainted: false }));
+      event = flooredEvent;
+    }
 
     // Determine if we should add footer based on footer mode
     let shouldAddFooter = footerMode === "always";
@@ -1189,6 +1239,7 @@ function createReviewBuffer(requireFreshSnapshot = false) {
     setStaged,
     setSupersedeOlderReviews,
     setPinnedCommitId,
+    setEventFloor,
     hasBufferedComments,
     hasReviewMetadata,
     getBufferedCount,
@@ -1221,6 +1272,8 @@ function createPrReviewBufferRegistry(requireFreshSnapshot = false) {
   let defaultFooterContext = null;
   let defaultStaged = false;
   let defaultSupersedeOlderReviews = false;
+  /** @type {unknown} */
+  let defaultEventFloor = "";
   /** @type {Set<string>} */
   const defaultPinnedCommitIds = new Set();
 
@@ -1247,6 +1300,9 @@ function createPrReviewBufferRegistry(requireFreshSnapshot = false) {
       }
       if (defaultSupersedeOlderReviews) {
         buffer.setSupersedeOlderReviews(true);
+      }
+      if (defaultEventFloor) {
+        buffer.setEventFloor(defaultEventFloor);
       }
       for (const commitId of defaultPinnedCommitIds) {
         buffer.setPinnedCommitId(commitId);
@@ -1314,6 +1370,15 @@ function createPrReviewBufferRegistry(requireFreshSnapshot = false) {
     defaultSupersedeOlderReviews = value === true;
   }
 
+  /**
+   * Set the event floor for every buffer, including buffers created earlier in the run.
+   * @param {unknown} value
+   */
+  function setDefaultEventFloor(value) {
+    defaultEventFloor = value;
+    for (const { buffer } of insertionOrder) buffer.setEventFloor(value);
+  }
+
   /** @param {string} value */
   function setDefaultPinnedCommitId(value) {
     if (value && typeof value === "string") {
@@ -1335,11 +1400,12 @@ function createPrReviewBufferRegistry(requireFreshSnapshot = false) {
     setDefaultFooterContext,
     setDefaultStaged,
     setDefaultSupersedeOlderReviews,
+    setDefaultEventFloor,
     setDefaultPinnedCommitId,
   };
 }
 
-module.exports = { createReviewBuffer, createPrReviewBufferRegistry };
+module.exports = { createReviewBuffer, createPrReviewBufferRegistry, normalizeEventFloor, applyEventFloor };
 
 /**
  * Parse API validation errors to identify specific inline comments that could not be resolved.
