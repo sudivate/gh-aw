@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/github/gh-aw/pkg/logger"
@@ -131,6 +132,9 @@ func observabilitySecretsSerializationExpressions(workflowData *WorkflowData) []
 		scan(wi.AzureTenantID)
 		scan(wi.AzureClientID)
 		scan(wi.AzureCloud)
+		scan(wi.AzureTarget)
+		scan(wi.AzureAgentID)
+		scan(wi.AzureUserID)
 	}
 	return found
 }
@@ -164,6 +168,12 @@ func (c *Compiler) generateOTLPOIDCMintStepForJob(jobName string, data *Workflow
 		lines = append(lines, formatYAMLEnv("          ", "GH_AW_OTLP_AZURE_TENANT_ID", workloadIdentity.AzureTenantID))
 		lines = append(lines, formatYAMLEnv("          ", "GH_AW_OTLP_AZURE_CLIENT_ID", workloadIdentity.AzureClientID))
 		lines = append(lines, formatYAMLEnv("          ", "GH_AW_OTLP_AZURE_CLOUD", workloadIdentity.AzureCloud))
+		if target := strings.TrimSpace(workloadIdentity.AzureTarget); target != "" {
+			lines = append(lines, formatYAMLEnv("          ", "GH_AW_OTLP_AZURE_TARGET", target))
+		}
+		if agentID := strings.TrimSpace(workloadIdentity.AzureAgentID); agentID != "" {
+			lines = append(lines, formatYAMLEnv("          ", "GH_AW_OTLP_AZURE_AGENT_ID", agentID))
+		}
 		lines = append(lines, formatYAMLEnv("          ", "GH_AW_OTLP_WIF_AUDIENCE", workloadIdentity.Audience))
 		lines = append(lines, "        with:\n", "          script: |\n")
 		return append(lines, FormatJavaScriptForYAML(getExchangeOTLPAzureWorkloadIdentityScript())...), otlpWIFExchangeStepID
@@ -398,6 +408,27 @@ func otlpEnvDefaults(data *WorkflowData, resolved observability.Resolved) []work
 	}
 	if encoded := resolved.EncodeAttributes(); encoded != "" {
 		defaults = append(defaults, workflowEnvDefault{"GH_AW_OTLP_ATTRIBUTES", "'" + escapeYAMLSingleQuoted(encoded) + "'"})
+	}
+	defaults = append(defaults, otlpAgent365EnvDefaults(resolved)...)
+	return defaults
+}
+
+// otlpAgent365EnvDefaults returns workflow env defaults for Agent 365 span shaping.
+// With Entra Agent ID, azure-client-id is the agent identity blueprint.
+func otlpAgent365EnvDefaults(resolved observability.Resolved) []workflowEnvDefault {
+	identity := resolved.ActiveWorkloadIdentity()
+	if !identity.IsAgent365() {
+		return nil
+	}
+	var defaults []workflowEnvDefault
+	if strings.TrimSpace(identity.AzureAgentID) != "" {
+		defaults = append(defaults, workflowEnvDefault{"GH_AW_OTLP_AGENT365_BLUEPRINT_ID", strconv.Quote(strings.TrimSpace(identity.AzureClientID))})
+	}
+	if userID := strings.TrimSpace(identity.AzureUserID); userID != "" {
+		defaults = append(defaults, workflowEnvDefault{"GH_AW_OTLP_AGENT365_USER_ID", strconv.Quote(userID)})
+	}
+	if identity.AzureOutputMessages {
+		defaults = append(defaults, workflowEnvDefault{"GH_AW_OTLP_AGENT365_OUTPUT_MESSAGES", strconv.Quote("true")})
 	}
 	return defaults
 }

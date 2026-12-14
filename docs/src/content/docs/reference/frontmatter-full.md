@@ -25654,6 +25654,39 @@ observability:
       # Format 2: string
       azure-cloud: "example-value"
 
+      # Azure ingestion target preset. Each preset pins both the allowed endpoint host
+      # and the Entra token scope. azure-monitor (default) requires
+      # *.ingest.monitor.azure.* endpoints. agent365 requires the Microsoft Agent 365
+      # traces route
+      # https://agent365.svc.cloud.microsoft/observabilityService/tenants/<tenant-id>/otlp/agents/<agent-id>/traces?api-version=1,
+      # public cloud only, traces only; spans sent there are shaped to the Agent 365
+      # contract.
+      # (optional)
+      azure-target: "azure-monitor"
+
+      # Optional Microsoft Entra Agent ID agent identity for azure-target agent365.
+      # azure-client-id is then the agent identity blueprint, tokens are issued to
+      # this agent identity, and the Agent 365 route <agent-id> must equal it.
+      # Accepts a UUID or a GitHub Actions expression.
+      # (optional)
+      azure-agent-id: "example-value"
+
+      # Optional Microsoft Entra user object ID recorded as the caller (user.id) on
+      # spans sent to azure-target agent365, so Agent 365 activity and Microsoft
+      # Purview audit records attribute runs to an accountable user such as the
+      # workflow owner. Workflow runs have no signed-in Entra user, so the caller is
+      # otherwise empty. Accepts a UUID or a GitHub Actions expression.
+      # (optional)
+      azure-user-id: "example-value"
+
+      # Opt in to exporting the agent's safe-output items (the issues, pull
+      # requests, and comments it asked to create, after secret redaction) to
+      # azure-target agent365 as gen_ai.output.messages, so what the agent produced
+      # is part of its Agent 365 activity record. Defaults to false; content leaves
+      # GitHub when enabled.
+      # (optional)
+      azure-output-messages: true
+
   # Format 2: Disable compiler-managed OTLP configuration, including defaults and
   # imported settings, when set in the main workflow.
   otlp: false

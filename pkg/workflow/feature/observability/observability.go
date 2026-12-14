@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/github/gh-aw/pkg/constants"
@@ -173,6 +174,24 @@ type WorkloadIdentity struct {
 	AzureTenantID  string
 	AzureClientID  string
 	AzureCloud     string
+	// AzureTarget selects a preset that pins both the ingestion host and the Entra
+	// token scope: "azure-monitor" (default) or "agent365".
+	AzureTarget string
+	// AzureAgentID is an optional Entra Agent ID agent identity for the agent365
+	// target. AzureClientID is then its blueprint, and tokens are issued to the agent.
+	AzureAgentID string
+	// AzureUserID is an optional Entra user object ID recorded as the Agent 365
+	// caller (user.id); workflow runs have no signed-in Entra user.
+	AzureUserID string
+	// AzureOutputMessages opts in to exporting the agent's safe-output items to
+	// Agent 365 as gen_ai.output.messages, recording what the agent produced in
+	// the Agent 365 activity and audit trail.
+	AzureOutputMessages bool
+}
+
+// IsAgent365 reports whether the Azure workload identity targets Microsoft Agent 365.
+func (w *WorkloadIdentity) IsAgent365() bool {
+	return w != nil && strings.EqualFold(strings.TrimSpace(w.AzureTarget), azureTargetAgent365)
 }
 
 // Clone returns a copy of WorkloadIdentity.
@@ -374,7 +393,9 @@ func (r Resolved) AllowedDomains() []string {
 		case "google":
 			domains = append(domains, "sts.googleapis.com", "iamcredentials.googleapis.com")
 		case "azure":
-			if cloud, ok := azureClouds[r.WorkloadIdentity.AzureCloudName()]; ok {
+			if r.WorkloadIdentity.IsAgent365() {
+				domains = append(domains, azureClouds["public"].authority)
+			} else if cloud, ok := azureClouds[r.WorkloadIdentity.AzureCloudName()]; ok {
 				domains = append(domains, cloud.authority)
 			} else if isDeferred(r.WorkloadIdentity.AzureCloud) {
 				for _, name := range []string{"public", "usgovernment", "china"} {
@@ -390,6 +411,10 @@ func (r Resolved) AllowedDomains() []string {
 		if domain := ExtractEndpointDomain(e.MetricsURL); domain != "" {
 			domains = append(domains, domain)
 		}
+	}
+	// Expression endpoint URLs contribute no host at compile time, so allow the pinned one.
+	if r.WorkloadIdentity.IsAgent365() && !slices.Contains(domains, Agent365Host) {
+		domains = append(domains, Agent365Host)
 	}
 	return domains
 }
@@ -612,13 +637,21 @@ func decodeWorkloadIdentity(wiMap map[string]any) *WorkloadIdentity {
 	tenantID, _ := wiMap["azure-tenant-id"].(string)
 	clientID, _ := wiMap["azure-client-id"].(string)
 	cloud, _ := wiMap["azure-cloud"].(string)
+	target, _ := wiMap["azure-target"].(string)
+	agentID, _ := wiMap["azure-agent-id"].(string)
+	userID, _ := wiMap["azure-user-id"].(string)
+	outputMessages, _ := wiMap["azure-output-messages"].(bool)
 	return &WorkloadIdentity{
-		Provider:       provider,
-		Audience:       audience,
-		ServiceAccount: serviceAccount,
-		AzureTenantID:  tenantID,
-		AzureClientID:  clientID,
-		AzureCloud:     cloud,
+		Provider:            provider,
+		Audience:            audience,
+		ServiceAccount:      serviceAccount,
+		AzureTenantID:       tenantID,
+		AzureClientID:       clientID,
+		AzureCloud:          cloud,
+		AzureTarget:         target,
+		AzureAgentID:        agentID,
+		AzureUserID:         userID,
+		AzureOutputMessages: outputMessages,
 	}
 }
 

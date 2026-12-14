@@ -25,6 +25,23 @@ var azureClouds = map[string]azureCloudConfig{
 	"china":        {domain: "monitor.azure.cn", authority: "login.chinacloudapi.cn"},
 }
 
+// Azure workload identity target presets. Each preset pins both the ingestion host
+// (validated here) and the Entra token scope (applied by
+// exchange_otlp_azure_workload_identity.cjs); a scope is never configurable on its own.
+const (
+	azureTargetMonitor  = "azure-monitor"
+	azureTargetAgent365 = "agent365"
+	// Agent365Host is the Microsoft Agent 365 observability ingestion host, used with
+	// the S2S traces route and the 9b975845-388f-4429-889e-eab1ef63949c/.default scope, per
+	// https://learn.microsoft.com/microsoft-agent-365/developer/direct-open-telemetry-integration
+	// Agent 365 is available only in the public cloud.
+	Agent365Host        = "agent365.svc.cloud.microsoft"
+	agent365ExampleURL  = "https://" + Agent365Host + "/observabilityService/tenants/<tenant-id>/otlp/agents/<client-id>/traces?api-version=1"
+	agent365TargetField = "observability.otlp.workload-identity.azure-target"
+)
+
+var agent365TracesPath = regexp.MustCompile(`^/observabilityService/tenants/([^/]+)/otlp/agents/([^/]+)/traces$`)
+
 var (
 	azureAuthorityPattern    = regexp.MustCompile(`(?i)^[a-z0-9.-]+(?::443)?$`)
 	loopbackAuthorityPattern = regexp.MustCompile(`(?i)^(localhost|127\.0\.0\.1|\[::1\])(?::[0-9]+)?$`)
@@ -180,6 +197,12 @@ func (r Resolved) validateAzureWorkloadIdentity() error {
 		}
 	}
 	cloudName := identity.AzureCloudName()
+	if err := validateAzureTargetFields(identity); err != nil {
+		return err
+	}
+	if identity.IsAgent365() {
+		return r.validateAgent365Endpoints(identity, cloudName)
+	}
 	cloud, known := azureClouds[cloudName]
 	if !known && !isDeferred(cloudName) {
 		return errors.New("observability.otlp.workload-identity.azure-cloud must be public, usgovernment, or china")
@@ -204,6 +227,93 @@ func (r Resolved) validateAzureWorkloadIdentity() error {
 		}
 	}
 	return nil
+}
+
+func validateAzureTargetFields(identity *WorkloadIdentity) error {
+	if target := strings.ToLower(strings.TrimSpace(identity.AzureTarget)); target != "" && target != azureTargetMonitor && target != azureTargetAgent365 {
+		return errors.New(agent365TargetField + " must be azure-monitor or agent365")
+	}
+	if agentID := strings.TrimSpace(identity.AzureAgentID); agentID != "" {
+		if !identity.IsAgent365() {
+			return errors.New("observability.otlp.workload-identity.azure-agent-id requires azure-target: agent365")
+		}
+		if !isDeferred(agentID) && !azureUUIDPattern.MatchString(agentID) {
+			return errors.New("observability.otlp.workload-identity.azure-agent-id must be a UUID or a GitHub Actions expression; example: azure-agent-id: ${{ vars.AZURE_AGENT_ID }}")
+		}
+		if strings.EqualFold(agentID, strings.TrimSpace(identity.AzureClientID)) {
+			return errors.New("observability.otlp.workload-identity.azure-agent-id must differ from azure-client-id, which is the agent identity blueprint")
+		}
+	}
+	if userID := strings.TrimSpace(identity.AzureUserID); userID != "" {
+		if !identity.IsAgent365() {
+			return errors.New("observability.otlp.workload-identity.azure-user-id requires azure-target: agent365")
+		}
+		if !isDeferred(userID) && !azureUUIDPattern.MatchString(userID) {
+			return errors.New("observability.otlp.workload-identity.azure-user-id must be a Microsoft Entra user object ID (UUID) or a GitHub Actions expression; example: azure-user-id: ${{ vars.AGENT365_USER_ID }}")
+		}
+	}
+	if identity.AzureOutputMessages && !identity.IsAgent365() {
+		return errors.New("observability.otlp.workload-identity.azure-output-messages requires azure-target: agent365")
+	}
+	return nil
+}
+
+func (r Resolved) validateAgent365Endpoints(identity *WorkloadIdentity, cloudName string) error {
+	if cloudName != "public" {
+		return errors.New(agent365TargetField + " agent365 requires azure-cloud to be omitted or public; Agent 365 is available only in the public cloud")
+	}
+	if r.UsesEnterpriseDefaults {
+		return nil
+	}
+	agentID := identity.AzureClientID
+	if strings.TrimSpace(identity.AzureAgentID) != "" {
+		agentID = identity.AzureAgentID
+	}
+	for i, entry := range r.Endpoints {
+		if entry.MetricsURL != "" {
+			return fmt.Errorf("%s is not supported with %s agent365; Agent 365 ingests traces only", r.endpointField(i, true), agent365TargetField)
+		}
+		if entry.URL != "" && !isDeferred(entry.URL) && !IsAgent365URL(entry.URL, identity.AzureTenantID, agentID) {
+			return fmt.Errorf("%s (host: %s) must be the Agent 365 traces route for the configured azure-tenant-id and agent (azure-agent-id, or azure-client-id when it is unset), or HTTP/HTTPS on loopback; example: %s", r.endpointField(i, false), safeEndpointHost(entry.URL), agent365ExampleURL)
+		}
+	}
+	return nil
+}
+
+// IsAgent365URL reports whether raw is a loopback collector or the Agent 365 S2S
+// traces route on the pinned host. Static tenant and agent IDs must match the route
+// because the service requires them to match the token; expressions are checked at runtime.
+func IsAgent365URL(raw, tenantID, agentID string) bool {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	if host := u.Hostname(); strings.EqualFold(host, "localhost") || host == "127.0.0.1" || host == "::1" {
+		return IsSecureURL(raw, Agent365Host)
+	}
+	if len(raw) > 8192 || strings.ContainsAny(raw, "\\#@") || strings.ContainsFunc(raw, func(r rune) bool { return unicode.IsSpace(r) || r < 0x20 || r == 0x7f }) {
+		return false
+	}
+	rest, ok := strings.CutPrefix(strings.ToLower(raw), "https://")
+	if !ok || u.Opaque != "" {
+		return false
+	}
+	authority, _, _ := strings.Cut(rest, "/")
+	authority, _, _ = strings.Cut(authority, "?")
+	if authority != Agent365Host && authority != Agent365Host+":443" {
+		return false
+	}
+	match := agent365TracesPath.FindStringSubmatch(u.EscapedPath())
+	if match == nil {
+		return false
+	}
+	for i, want := range []string{tenantID, agentID} {
+		want = strings.TrimSpace(want)
+		if !azureUUIDPattern.MatchString(match[i+1]) || (!isDeferred(want) && !strings.EqualFold(match[i+1], want)) {
+			return false
+		}
+	}
+	return true
 }
 
 func (r Resolved) endpointField(index int, metrics bool) string {
