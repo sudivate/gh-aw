@@ -86,7 +86,7 @@ func TestMaintenanceAdoptionOTLPJob(t *testing.T) {
 	exportJob := jobs[maintenanceAdoptionOTLPJob]
 	require.Contains(t, exportJob.If, "github.event_name == 'schedule'")
 	require.Contains(t, exportJob.If, "github.event.repository.fork")
-	require.Equal(t, map[string]string{"actions": "read", "contents": "read", "issues": "read", "pull-requests": "read"}, exportJob.Permissions)
+	require.Equal(t, map[string]string{"actions": "read", "contents": "read", "issues": "read", "pull-requests": "read", "discussions": "read"}, exportJob.Permissions)
 	require.Equal(t, endpoint.URL, exportJob.Env["OTEL_EXPORTER_OTLP_ENDPOINT"])
 	require.Equal(t, endpoint.Headers, exportJob.Env["OTEL_EXPORTER_OTLP_HEADERS"])
 	var stepNames []string

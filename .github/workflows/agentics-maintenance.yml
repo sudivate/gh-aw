@@ -729,12 +729,13 @@ jobs:
     if: ${{ (!(github.event.repository.fork)) && github.event_name == 'schedule' }}
     runs-on: ubuntu-slim
     timeout-minutes: 30
-    # Reading runs, artifacts, issues and pull requests is enough to evaluate adoption.
+    # Reading runs, artifacts, issues, pull requests and discussions is enough to evaluate adoption.
     permissions:
       actions: read # Read workflow runs and artifacts for workflow context.
       contents: read
       issues: read # Read issues and comments for workflow context.
       pull-requests: read # Read pull requests and review comments for workflow context.
+      discussions: read # Read discussions and comments for workflow context.
     env:
       OTEL_EXPORTER_OTLP_ENDPOINT: ${{ secrets.GH_AW_OTEL_SENTRY_ENDPOINT }}
       OTEL_EXPORTER_OTLP_HEADERS: x-sentry-auth=${{ secrets.GH_AW_OTEL_SENTRY_AUTHORIZATION }}

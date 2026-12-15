@@ -54,12 +54,13 @@ func buildMaintenanceAdoptionOTLPJob(ctx context.Context, opts buildMaintenanceW
     if: ${{ ` + RenderCondition(BuildAnd(buildNotForkCondition(), BuildEventTypeEquals("schedule"))) + ` }}
     runs-on: ` + opts.runsOnValue + `
     timeout-minutes: 30
-    # Reading runs, artifacts, issues and pull requests is enough to evaluate adoption.
+    # Reading runs, artifacts, issues, pull requests and discussions is enough to evaluate adoption.
     permissions:
       actions: read
       contents: read
       issues: read
       pull-requests: read
+      discussions: read
     env:
       OTEL_EXPORTER_OTLP_ENDPOINT: ` + endpoint.URL + `
 `)
