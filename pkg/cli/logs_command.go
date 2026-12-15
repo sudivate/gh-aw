@@ -162,6 +162,9 @@ Use --adoption to evaluate the current GitHub state of each selected run's safe
 outputs and include per-run and episode adoption summaries. This also downloads
 safe-output manifests, without requiring full agent artifacts or workflow logs.
 Use --adoption-dir to persist the observations as JSONL for downstream processing.
+Use --adoption-otlp to also export each observation as a gh-aw.adoption.evaluate
+span to OTEL_EXPORTER_OTLP_ENDPOINT (OTLP/HTTP JSON; OTEL_EXPORTER_OTLP_HEADERS
+supplies authentication headers).
 
 Available unified JSONL sessions are retained and automatically exported to
 sibling .atif trajectories, without changing the report format.
@@ -211,6 +214,16 @@ func runLogsCommand(cmd *cobra.Command, args []string) error {
 	logsCommandLog.Printf("Starting logs command: args=%d", len(args))
 	if cmd.Flags().Changed(detectorFlag) {
 		return runLogsHistoricalDetector(cmd, args)
+	}
+	if getBoolFlag(cmd, "adoption-otlp") {
+		if !getBoolFlag(cmd, "adoption") {
+			return errors.New("--adoption-otlp requires --adoption")
+		}
+		target, err := newAdoptionOTLPTargetFromEnv()
+		if err != nil {
+			return err
+		}
+		cmd.SetContext(withAdoptionOTLP(cmd.Context(), target))
 	}
 	if getBoolFlag(cmd, "retained") {
 		return runRetainedAdoptionCommand(cmd, args)
