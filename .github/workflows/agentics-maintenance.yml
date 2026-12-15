@@ -724,9 +724,32 @@ jobs:
             const { main } = require(path.join(actionsDir, 'create_forecast_issue.cjs'));
             await main();
 
+  adoption_otlp_due:
+    name: Check adoption telemetry schedule
+    if: ${{ (!(github.event.repository.fork)) && github.event_name == 'schedule' }}
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      due: ${{ steps.lookup.outputs.cache-hit != 'true' }}
+      key: ${{ steps.day.outputs.key }}
+    steps:
+      - name: Compute daily cache key
+        id: day
+        shell: bash
+        run: echo "key=${RUNNER_OS}-adoption-otlp-${GITHUB_REPOSITORY}-$(date -u +%F)" >> "$GITHUB_OUTPUT"
+      - name: Check for today's export
+        id: lookup
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ./.cache/gh-aw/adoption-otlp
+          key: ${{ steps.day.outputs.key }}
+          lookup-only: true
+
   adoption_otlp:
     name: Export adoption telemetry
-    if: ${{ (!(github.event.repository.fork)) && github.event_name == 'schedule' }}
+    needs: adoption_otlp_due
+    if: ${{ needs.adoption_otlp_due.outputs.due == 'true' }}
     runs-on: ubuntu-slim
     timeout-minutes: 30
     # Reading runs, artifacts, issues, pull requests and discussions is enough to evaluate adoption.
@@ -738,6 +761,7 @@ jobs:
       discussions: read # Read discussions and comments for workflow context.
     env:
       OTEL_EXPORTER_OTLP_ENDPOINT: ${{ secrets.GH_AW_OTEL_SENTRY_ENDPOINT }}
+      GH_AW_OTEL_METRICS: ${{ vars.GH_AW_OTEL_METRICS || 'true' }}
       OTEL_EXPORTER_OTLP_HEADERS: x-sentry-auth=${{ secrets.GH_AW_OTEL_SENTRY_AUTHORIZATION }}
     steps:
       - name: Checkout repository
@@ -762,14 +786,13 @@ jobs:
       - name: Build gh-aw
         run: make build
 
-      - name: Restore adoption logs cache
-        id: adoption_logs_cache
+      - name: Restore adoption export state
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ./.cache/gh-aw/adoption-logs
-          key: ${{ runner.os }}-adoption-logs-${{ github.repository }}-${{ github.run_id }}
+          path: ./.cache/gh-aw/adoption-otlp
+          key: ${{ needs.adoption_otlp_due.outputs.key }}
           restore-keys: |
-            ${{ runner.os }}-adoption-logs-${{ github.repository }}-
+            ${{ runner.os }}-adoption-otlp-${{ github.repository }}-
       - name: Export adoption spans
         timeout-minutes: 25
         shell: bash
@@ -781,19 +804,24 @@ jobs:
             echo "No OTLP endpoint is configured; skipping adoption export."
             exit 0
           fi
+          # Re-evaluate 30 days so late merges and reverts are seen; the state file
+          # limits export to items whose adoption state changed.
           ${GH_AW_CMD_PREFIX} logs \
             --repo "$GITHUB_REPOSITORY" \
             --start-date -30d \
             --count 200 \
             --adoption \
             --adoption-otlp \
-            --output ./.cache/gh-aw/adoption-logs
-      - name: Save adoption logs cache
+            --adoption-otlp-state ./.cache/gh-aw/adoption-otlp/otlp-state.json \
+            --max-github-api-rate-limit -300 \
+            --timeout 20 \
+            --output ./.cache/gh-aw/adoption-otlp
+      - name: Save adoption export state
         if: ${{ always() }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ./.cache/gh-aw/adoption-logs
-          key: ${{ steps.adoption_logs_cache.outputs.cache-primary-key }}
+          path: ./.cache/gh-aw/adoption-otlp
+          key: ${{ needs.adoption_otlp_due.outputs.key }}
 
   close_agentic_workflows_issues:
     name: Close agentic workflows issues

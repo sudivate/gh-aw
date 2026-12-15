@@ -63,6 +63,7 @@ func TestMaintenanceAdoptionOTLPJob(t *testing.T) {
 	}
 	type job struct {
 		If          string            `yaml:"if"`
+		Needs       string            `yaml:"needs"`
 		Permissions map[string]string `yaml:"permissions"`
 		Env         map[string]string `yaml:"env"`
 		Steps       []adoptionJobStep `yaml:"steps"`
@@ -83,12 +84,17 @@ func TestMaintenanceAdoptionOTLPJob(t *testing.T) {
 	opts.adoptionOTLP = endpoint
 	jobs := parse(t, opts)
 	require.Contains(t, jobs, maintenanceAdoptionOTLPJob)
+	dueJob := jobs[maintenanceAdoptionOTLPDueJob]
+	require.Contains(t, dueJob.If, "github.event_name == 'schedule'")
+	require.Contains(t, dueJob.If, "github.event.repository.fork")
+	require.Empty(t, dueJob.Permissions, "the schedule probe needs no token permissions")
 	exportJob := jobs[maintenanceAdoptionOTLPJob]
-	require.Contains(t, exportJob.If, "github.event_name == 'schedule'")
-	require.Contains(t, exportJob.If, "github.event.repository.fork")
+	require.Equal(t, maintenanceAdoptionOTLPDueJob, exportJob.Needs)
+	require.Equal(t, "${{ needs.adoption_otlp_due.outputs.due == 'true' }}", exportJob.If)
 	require.Equal(t, map[string]string{"actions": "read", "contents": "read", "issues": "read", "pull-requests": "read", "discussions": "read"}, exportJob.Permissions)
 	require.Equal(t, endpoint.URL, exportJob.Env["OTEL_EXPORTER_OTLP_ENDPOINT"])
 	require.Equal(t, endpoint.Headers, exportJob.Env["OTEL_EXPORTER_OTLP_HEADERS"])
+	require.Equal(t, "${{ vars.GH_AW_OTEL_METRICS || 'true' }}", exportJob.Env["GH_AW_OTEL_METRICS"], "metrics follow the same opt-out as run metrics")
 	var stepNames []string
 	var exportRun string
 	for _, step := range exportJob.Steps {
@@ -99,7 +105,9 @@ func TestMaintenanceAdoptionOTLPJob(t *testing.T) {
 	}
 	require.Contains(t, stepNames, "Mask OTLP telemetry headers")
 	require.Less(t, slices.Index(stepNames, "Mask OTLP telemetry headers"), slices.Index(stepNames, "Export adoption spans"))
-	require.Contains(t, exportRun, "--adoption-otlp")
+	require.Contains(t, exportRun, "--adoption-otlp-state ./.cache/gh-aw/adoption-otlp/otlp-state.json")
+	require.Contains(t, exportRun, "--max-github-api-rate-limit")
+	require.Contains(t, exportRun, "--timeout 20")
 
 	opts.adoptionOTLP = &observability.ResolvedEndpoint{URL: endpoint.URL}
 	jobs = parse(t, opts)
@@ -108,6 +116,7 @@ func TestMaintenanceAdoptionOTLPJob(t *testing.T) {
 
 	opts.maintenanceConfig = &MaintenanceConfig{DisabledJobs: []string{"ADOPTION-OTLP"}}
 	require.NotContains(t, parse(t, opts), maintenanceAdoptionOTLPJob)
+	require.NotContains(t, parse(t, opts), maintenanceAdoptionOTLPDueJob)
 }
 
 func TestMaintenanceWorkflowGeneratedForAdoptionOTLPOnly(t *testing.T) {

@@ -92,6 +92,7 @@ func addLogsOutcomeFlags(cmd *cobra.Command) {
 	cmd.Flags().Bool("adoption", false, "Refresh safe-output adoption from GitHub (includes delivery; additional API requests)")
 	cmd.Flags().String("adoption-dir", "", "Write adoption JSONL observations to this directory (requires --adoption)")
 	cmd.Flags().Bool("adoption-otlp", false, "Export each adoption observation as a gh-aw.adoption.evaluate span to OTEL_EXPORTER_OTLP_ENDPOINT (requires --adoption)")
+	cmd.Flags().String("adoption-otlp-state", "", "Export only items whose adoption state changed since the last export recorded in this file (requires --adoption-otlp)")
 	cmd.Flags().Bool("retained", false, "Refresh due retained deliveries without discovering or downloading runs (requires --adoption and --repo; --count limits delivery checks)")
 }
 

@@ -49,7 +49,7 @@ Enabled steering (`safe-outputs.steer`) also generates maintenance, even without
 
 Closing removes `[WIP]` from the title and sets the status to `completed`, `failed`, or `cancelled`, matching the run outcome.
 
-OTLP export (`observability.otlp`) with header-based authentication also generates maintenance. The `adoption_otlp` job runs on the maintenance schedule only (not on dispatch or push, never on forks). It runs `gh aw logs --adoption --adoption-otlp` for the last 30 days (up to 200 runs) and exports each adoption observation as a `gh-aw.adoption.evaluate` span to the primary OTLP endpoint of the first such workflow, using that workflow's endpoint and headers expressions. Workflows that authenticate with GitHub OIDC or workload identity are skipped, because those tokens are minted per run. Logs are cached under `./.cache/gh-aw/adoption-logs`.
+OTLP export (`observability.otlp`) with header-based authentication also generates maintenance. The `adoption_otlp` job exports adoption telemetry once a day, on the first scheduled maintenance run of each UTC day. It doesn't run on dispatch, on push or in forks. A small `adoption_otlp_due` job checks the cache for that day's export state, so no extra cron entry is added and the other scheduled jobs keep their cadence. The export job runs `gh aw logs --adoption --adoption-otlp` over the last 30 days (up to 200 runs), with a reserve of 300 GitHub API requests and a 20-minute limit. It sends a `gh-aw.adoption.evaluate` span only for items whose adoption state changed since the last export. When `GH_AW_OTEL_METRICS` is not `false`, it also sends the `gh_aw.adoption.*` metrics. Export state is cached under `./.cache/gh-aw/adoption-otlp`. If the cache expires, each item is exported once more. Telemetry goes to the primary OTLP endpoint of the first such workflow, using that workflow's endpoint and headers expressions. Workflows that authenticate with GitHub OIDC or workload identity are skipped, because those tokens are minted per run. A failed export adds a warning annotation to the run.
 
 **Maintenance frequency** is set by the shortest expiration across all workflows:
 
@@ -153,7 +153,7 @@ Supported job IDs:
 | `create_labels` | Omits the label creation job. |
 | `cleanup-cache-memory` | Omits the cache-memory cleanup job (generated only when a workflow uses cache memory). |
 | `cleanup-stale-steering-issues` | Omits scheduled stale steering issue cleanup (generated only when a workflow enables steering). |
-| `adoption_otlp` | Omits scheduled adoption span export (generated only when a workflow exports OTLP with header-based authentication). |
+| `adoption_otlp` | Omits scheduled adoption span and metric export, including its `adoption_otlp_due` check (generated only when a workflow exports OTLP with header-based authentication). |
 
 Unrecognized job IDs are rejected during config validation.
 

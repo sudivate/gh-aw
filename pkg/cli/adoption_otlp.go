@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/github/gh-aw/pkg/console"
@@ -30,6 +31,13 @@ type adoptionOTLPTarget struct {
 	url     *url.URL
 	headers http.Header
 	client  *http.Client
+	// state, when set, limits export to items whose adoption state changed.
+	state *adoptionOTLPState
+	// metrics, when set, accumulates the gh_aw.adoption.* metrics sent by finish.
+	metrics *adoptionMetrics
+
+	mu                          sync.Mutex
+	exported, unchanged, failed int
 }
 
 type adoptionOTLPKey struct{}
@@ -206,8 +214,16 @@ func buildAdoptionOTLPPayload(reports []OutcomeReport, workflowName string) ([]b
 	return body, len(spans), err
 }
 
+func (t *adoptionOTLPTarget) enableMetrics() {
+	t.metrics = newAdoptionMetrics(time.Now())
+}
+
 func (t *adoptionOTLPTarget) export(ctx context.Context, body []byte) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, t.url.String(), bytes.NewReader(body))
+	return t.post(ctx, t.url, body)
+}
+
+func (t *adoptionOTLPTarget) post(ctx context.Context, target *url.URL, body []byte) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target.String(), bytes.NewReader(body))
 	if err != nil {
 		return errors.New("could not create OTLP adoption request")
 	}
@@ -248,8 +264,11 @@ func exportRunAdoption(ctx context.Context, runID int64, workflowName string, re
 	if target == nil {
 		return
 	}
-	body, count, err := buildAdoptionOTLPPayload(reports, workflowName)
+	pending, fingerprints, unchanged := target.selectChanged(reports)
+	target.count(0, unchanged, 0)
+	body, count, err := buildAdoptionOTLPPayload(pending, workflowName)
 	if err != nil {
+		target.count(0, 0, len(pending))
 		fmt.Fprintln(os.Stderr, console.FormatWarningMessage(fmt.Sprintf("Run %d: encode adoption spans: %v", runID, err)))
 		return
 	}
@@ -257,8 +276,87 @@ func exportRunAdoption(ctx context.Context, runID int64, workflowName string, re
 		return
 	}
 	if err := target.export(ctx, body); err != nil {
+		target.count(0, 0, count)
 		fmt.Fprintln(os.Stderr, console.FormatWarningMessage(fmt.Sprintf("Run %d: %v", runID, err)))
 		return
 	}
+	if target.state != nil {
+		for _, report := range pending {
+			id := report.Lifecycle.ID
+			resolved, zeroTouch := target.state.counted(id)
+			if target.metrics != nil {
+				countedResolved, countedZeroTouch := target.metrics.add(report, workflowName, !resolved, !zeroTouch)
+				resolved = resolved || countedResolved
+				zeroTouch = zeroTouch || countedZeroTouch
+			}
+			target.state.record(id, fingerprints[id], resolved, zeroTouch)
+		}
+	}
+	target.count(count, 0, 0)
 	adoptionOTLPLog.Printf("Exported %d adoption spans for run %d", count, runID)
+}
+
+// selectChanged drops items whose state matches the last export. Without a
+// state file every observation is exported.
+func (t *adoptionOTLPTarget) selectChanged(reports []OutcomeReport) ([]OutcomeReport, map[string]string, int) {
+	if t.state == nil {
+		return reports, nil, 0
+	}
+	pending := make([]OutcomeReport, 0, len(reports))
+	fingerprints := map[string]string{}
+	unchanged := 0
+	for _, report := range reports {
+		record := report.Lifecycle
+		if record == nil || record.Adoption.ObservedAt.IsZero() {
+			continue
+		}
+		fingerprint := adoptionFingerprint(report)
+		if !t.state.changed(record.ID, fingerprint) {
+			unchanged++
+			continue
+		}
+		pending = append(pending, report)
+		fingerprints[record.ID] = fingerprint
+	}
+	return pending, fingerprints, unchanged
+}
+
+func (t *adoptionOTLPTarget) count(exported, unchanged, failed int) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.exported += exported
+	t.unchanged += unchanged
+	t.failed += failed
+}
+
+// finish sends the adoption metrics, saves the state file and reports totals.
+// Failed exports produce a GitHub Actions warning annotation, because the
+// command still succeeds. When metrics fail the state is not saved, so the next
+// run re-exports the same changes instead of losing their counts.
+func (t *adoptionOTLPTarget) finish() error {
+	t.mu.Lock()
+	exported, unchanged, failed := t.exported, t.unchanged, t.failed
+	t.mu.Unlock()
+	summary := fmt.Sprintf("Adoption OTLP export: %d exported, %d unchanged, %d failed", exported, unchanged, failed)
+	metricsFailed := false
+	if t.metrics != nil {
+		body, err := t.metrics.payload(time.Now())
+		if err == nil && body != nil {
+			err = t.post(context.Background(), adoptionMetricsURL(t.url), body)
+		}
+		if err != nil {
+			metricsFailed = true
+			summary += "; metrics not exported, state kept for retry"
+			fmt.Fprintln(os.Stderr, console.FormatWarningMessage(fmt.Sprintf("Adoption metrics: %v", err)))
+		}
+	}
+	fmt.Fprintln(os.Stderr, console.FormatInfoMessage(summary))
+	if (failed > 0 || metricsFailed) && lookupEnv("GITHUB_ACTIONS") == "true" {
+		// stderr keeps --json output on stdout intact; the runner reads commands from both.
+		fmt.Fprintln(os.Stderr, "::warning title=Adoption telemetry::"+summary)
+	}
+	if t.state == nil || metricsFailed {
+		return nil
+	}
+	return t.state.save()
 }

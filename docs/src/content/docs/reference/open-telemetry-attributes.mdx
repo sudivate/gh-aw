@@ -256,7 +256,13 @@ vocabulary. Lifecycle refresh does not run in conclusion; collection results are
 available through `logs --adoption` and single-run `audit --adoption`.
 `logs --adoption --adoption-otlp` exports each observation as a
 `gh-aw.adoption.evaluate` span to `OTEL_EXPORTER_OTLP_ENDPOINT`, and the
-generated maintenance workflow runs it daily (`adoption_otlp` job).
+generated maintenance workflow runs it once a day (`adoption_otlp` job). With
+`--adoption-otlp-state FILE`, only items whose adoption state changed since the
+last export are sent. When `GH_AW_OTEL_METRICS` is `true`, the command also
+sends `gh_aw.adoption.evaluations`, `gh_aw.adoption.resolution.duration`, and
+`gh_aw.adoption.zero_touch`, grouped by `gh-aw.adoption.type` and
+`gh-aw.adoption.result`. It counts each item's resolution time and zero-touch
+once.
 
 <table>
   <thead>
@@ -297,7 +303,7 @@ generated maintenance workflow runs it daily (`adoption_otlp` job).
 ## Adoption per-item attributes
 
 Consumers can map individual decision observations onto
-<code>gh-aw.adoption.evaluation</code> spans. Execution-fact events remain distinct
+<code>gh-aw.adoption.evaluate</code> spans. Execution-fact events remain distinct
 from later adoption observations.
 
 <table>

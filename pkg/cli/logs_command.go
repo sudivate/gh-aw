@@ -164,7 +164,9 @@ safe-output manifests, without requiring full agent artifacts or workflow logs.
 Use --adoption-dir to persist the observations as JSONL for downstream processing.
 Use --adoption-otlp to also export each observation as a gh-aw.adoption.evaluate
 span to OTEL_EXPORTER_OTLP_ENDPOINT (OTLP/HTTP JSON; OTEL_EXPORTER_OTLP_HEADERS
-supplies authentication headers).
+supplies authentication headers). Add --adoption-otlp-state FILE to export only
+items whose adoption state changed since the last export recorded in FILE; with a
+state file and GH_AW_OTEL_METRICS=true, the gh_aw.adoption.* metrics are also sent.
 
 Available unified JSONL sessions are retained and automatically exported to
 sibling .atif trajectories, without changing the report format.
@@ -210,10 +212,14 @@ func buildLogsCommandExample() string {
 	return fmt.Sprintf(logsCommandExampleTemplate, string(constants.CLIExtensionPrefix))
 }
 
-func runLogsCommand(cmd *cobra.Command, args []string) error {
+func runLogsCommand(cmd *cobra.Command, args []string) (err error) {
 	logsCommandLog.Printf("Starting logs command: args=%d", len(args))
 	if cmd.Flags().Changed(detectorFlag) {
 		return runLogsHistoricalDetector(cmd, args)
+	}
+	statePath, _ := cmd.Flags().GetString("adoption-otlp-state")
+	if statePath != "" && !getBoolFlag(cmd, "adoption-otlp") {
+		return errors.New("--adoption-otlp-state requires --adoption-otlp")
 	}
 	if getBoolFlag(cmd, "adoption-otlp") {
 		if !getBoolFlag(cmd, "adoption") {
@@ -223,7 +229,17 @@ func runLogsCommand(cmd *cobra.Command, args []string) error {
 		if err != nil {
 			return err
 		}
+		if statePath != "" {
+			if target.state, err = loadAdoptionOTLPState(statePath); err != nil {
+				return err
+			}
+			// Counters need the state file: without it each run would count the same items again.
+			if lookupEnv("GH_AW_OTEL_METRICS") == "true" {
+				target.enableMetrics()
+			}
+		}
 		cmd.SetContext(withAdoptionOTLP(cmd.Context(), target))
+		defer func() { err = errors.Join(err, target.finish()) }()
 	}
 	if getBoolFlag(cmd, "retained") {
 		return runRetainedAdoptionCommand(cmd, args)
