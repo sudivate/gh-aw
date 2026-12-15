@@ -724,6 +724,76 @@ jobs:
             const { main } = require(path.join(actionsDir, 'create_forecast_issue.cjs'));
             await main();
 
+  adoption_otlp:
+    name: Export adoption telemetry
+    if: ${{ (!(github.event.repository.fork)) && github.event_name == 'schedule' }}
+    runs-on: ubuntu-slim
+    timeout-minutes: 30
+    # Reading runs, artifacts, issues and pull requests is enough to evaluate adoption.
+    permissions:
+      actions: read # Read workflow runs and artifacts for workflow context.
+      contents: read
+      issues: read # Read issues and comments for workflow context.
+      pull-requests: read # Read pull requests and review comments for workflow context.
+    env:
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${{ secrets.GH_AW_OTEL_SENTRY_ENDPOINT }}
+      OTEL_EXPORTER_OTLP_HEADERS: x-sentry-auth=${{ secrets.GH_AW_OTEL_SENTRY_AUTHORIZATION }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Scripts
+        uses: ./actions/setup
+        with:
+          destination: ${{ runner.temp }}/gh-aw/actions
+
+      - name: Mask OTLP telemetry headers
+        run: bash "${RUNNER_TEMP}/gh-aw/actions/mask_otlp_headers.sh"
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build gh-aw
+        run: make build
+
+      - name: Restore adoption logs cache
+        id: adoption_logs_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ./.cache/gh-aw/adoption-logs
+          key: ${{ runner.os }}-adoption-logs-${{ github.repository }}-${{ github.run_id }}
+          restore-keys: |
+            ${{ runner.os }}-adoption-logs-${{ github.repository }}-
+      - name: Export adoption spans
+        timeout-minutes: 25
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_AW_CMD_PREFIX: ./gh-aw
+        run: |
+          if [ -z "${OTEL_EXPORTER_OTLP_ENDPOINT}" ]; then
+            echo "No OTLP endpoint is configured; skipping adoption export."
+            exit 0
+          fi
+          ${GH_AW_CMD_PREFIX} logs \
+            --repo "$GITHUB_REPOSITORY" \
+            --start-date -30d \
+            --count 200 \
+            --adoption \
+            --adoption-otlp \
+            --output ./.cache/gh-aw/adoption-logs
+      - name: Save adoption logs cache
+        if: ${{ always() }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ./.cache/gh-aw/adoption-logs
+          key: ${{ steps.adoption_logs_cache.outputs.cache-primary-key }}
+
   close_agentic_workflows_issues:
     name: Close agentic workflows issues
     if: ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') && inputs.operation == 'close_agentic_workflows_issues' && (!(github.event.repository.fork)) }}

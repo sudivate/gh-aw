@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/github/gh-aw/pkg/logger"
+	"github.com/github/gh-aw/pkg/workflow/feature/observability"
 )
 
 var maintenanceWorkflowYAMLLog = logger.New("workflow:maintenance_workflow_yaml")
@@ -33,6 +34,7 @@ type buildMaintenanceWorkflowYAMLOptions struct {
 	workQueuePolicy     string
 	hasCacheMemory      bool
 	hasSteering         bool
+	adoptionOTLP        *observability.ResolvedEndpoint // nil when no workflow exports OTLP with header-based auth
 	noLogo              bool
 	issueLabel          string
 }
@@ -71,6 +73,7 @@ func buildMaintenanceWorkflowYAML(
 	yaml.WriteString(buildMaintenanceCreateLabelsJob(ctx, opts, setupActionRef))
 	yaml.WriteString(buildMaintenanceActivityReportJob(ctx, opts, setupActionRef))
 	yaml.WriteString(buildMaintenanceForecastReportJob(ctx, opts, setupActionRef))
+	yaml.WriteString(buildMaintenanceAdoptionOTLPJob(ctx, opts, setupActionRef))
 	yaml.WriteString(buildMaintenanceCloseIssuesJob(opts, setupActionRef))
 	yaml.WriteString(buildMaintenanceValidateWorkflowsJob(ctx, opts, setupActionRef))
 	labelJobs, err := buildMaintenanceLabelTriggeredJobs(opts, setupActionRef)
@@ -127,6 +130,8 @@ Agentic maintenance docs:
 		scheduleBasis = "for queue compaction"
 		if opts.hasSteering && !opts.hasWorkQueue && len(opts.compactionLedgers) == 0 {
 			scheduleBasis = "for steering issue cleanup"
+		} else if opts.adoptionOTLP != nil && !opts.hasWorkQueue && len(opts.compactionLedgers) == 0 {
+			scheduleBasis = "for adoption telemetry export"
 		}
 	}
 	return GenerateWorkflowHeader("", "pkg/workflow/maintenance_workflow.go", customInstructions, !opts.noLogo) + `name: Agentic Maintenance

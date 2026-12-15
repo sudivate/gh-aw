@@ -14,6 +14,7 @@ import (
 	"github.com/github/gh-aw/pkg/console"
 	"github.com/github/gh-aw/pkg/fileutil"
 	"github.com/github/gh-aw/pkg/logger"
+	"github.com/github/gh-aw/pkg/workflow/feature/observability"
 )
 
 var maintenanceLog = logger.New("workflow:maintenance_workflow")
@@ -137,7 +138,8 @@ func isNoOpReportAsIssueEnabled(reportAsIssue *string) bool {
 
 // GenerateMaintenanceWorkflow generates the agentics-maintenance.yml workflow
 // if any workflows use expiring safe outputs, noop issue reporting, steering,
-// or queue compaction.
+// or queue compaction, or export OTLP with header-based authentication
+// (adoption telemetry export).
 // When opts.RepoConfig is non-nil and opts.RepoConfig.MaintenanceDisabled is true the
 // maintenance workflow is deleted and the function returns immediately.
 // opts.RepoSlug is the owner/repo slug used to determine the default branch for the push
@@ -212,8 +214,12 @@ func GenerateMaintenanceWorkflow(ctx context.Context, opts GenerateMaintenanceWo
 		return data != nil && data.Slices.WorkQueue.RequiresMaintenance()
 	})
 	hasSteering := slices.ContainsFunc(workflowDataList, isSteeringIssueEnabled)
+	var adoptionOTLP *observability.ResolvedEndpoint
+	if endpoint, ok := collectMaintenanceAdoptionOTLPEndpoint(workflowDataList); ok && !maintenanceConfig.IsJobDisabled(maintenanceAdoptionOTLPJob) {
+		adoptionOTLP = &endpoint
+	}
 
-	if !hasExpires && len(compactionLedgers) == 0 && !hasWorkQueue && !hasSteering {
+	if !hasExpires && len(compactionLedgers) == 0 && !hasWorkQueue && !hasSteering && adoptionOTLP == nil {
 		maintenanceLog.Print("No workflows require scheduled maintenance, skipping maintenance workflow generation")
 
 		// No maintenance workflow means no scheduled close-expired-issues consumer.
@@ -276,6 +282,8 @@ func GenerateMaintenanceWorkflow(ctx context.Context, opts GenerateMaintenanceWo
 			triggerReason = "work queue maintenance"
 		} else if hasSteering {
 			triggerReason = "steering issue cleanup"
+		} else if adoptionOTLP != nil && len(compactionLedgers) == 0 {
+			triggerReason = "adoption telemetry export"
 		} else {
 			triggerReason = fmt.Sprintf("%d compaction-enabled ledger(s)", len(compactionLedgers))
 		}
@@ -343,6 +351,7 @@ func GenerateMaintenanceWorkflow(ctx context.Context, opts GenerateMaintenanceWo
 		workQueuePolicy:     workQueuePolicy,
 		hasCacheMemory:      hasCacheMemory,
 		hasSteering:         hasSteering,
+		adoptionOTLP:        adoptionOTLP,
 		noLogo:              !shouldIncludeLockFileLogo(repoConfig, opts.NoLogo),
 		issueLabel:          issueLabel,
 	})

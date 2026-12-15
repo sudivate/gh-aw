@@ -254,6 +254,9 @@ The episode ID stays fixed across hops. Each child records its immediate caller'
 Consumers exporting collected adoption observations can use this attribute
 vocabulary. Lifecycle refresh does not run in conclusion; collection results are
 available through `logs --adoption` and single-run `audit --adoption`.
+`logs --adoption --adoption-otlp` exports each observation as a
+`gh-aw.adoption.evaluate` span to `OTEL_EXPORTER_OTLP_ENDPOINT`, and the
+generated maintenance workflow runs it daily (`adoption_otlp` job).
 
 <table>
   <thead>
