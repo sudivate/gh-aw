@@ -262,7 +262,7 @@ last export are sent. When `GH_AW_OTEL_METRICS` is `true`, the command also
 sends `gh_aw.adoption.evaluations`, `gh_aw.adoption.resolution.duration`, and
 `gh_aw.adoption.zero_touch`, grouped by `gh-aw.adoption.type` and
 `gh-aw.adoption.result`. It counts each item's resolution time and zero-touch
-once.
+once, and records no resolution time for delivery-fallback acceptance.
 
 <table>
   <thead>

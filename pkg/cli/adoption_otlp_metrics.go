@@ -63,7 +63,10 @@ func (m *adoptionMetrics) add(report OutcomeReport, workflowName string, countRe
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.evaluations[key]++
-	if countResolution && !record.Adoption.At.IsZero() && !record.Delivery.At.IsZero() {
+	// Delivery-fallback acceptance is the delivery itself, not a resolution; counting
+	// it would fill the histogram with zero durations and block a later real one.
+	if countResolution && record.Adoption.AcceptanceKind != "fallback_delivery" &&
+		!record.Adoption.At.IsZero() && !record.Delivery.At.IsZero() {
 		resolved = true
 		if seconds := record.Adoption.At.Sub(record.Delivery.At).Seconds(); seconds >= 0 {
 			m.observe(key, seconds)

@@ -89,6 +89,17 @@ func TestAdoptionOTLPStatePrunesAndToleratesDamage(t *testing.T) {
 	assert.True(t, reloaded.items["recent"].Resolved, "one-time metric flags survive a reload")
 }
 
+func TestAdoptionOTLPMetricsSkipFallbackResolution(t *testing.T) {
+	report := adoptionOTLPTestReport()
+	report.Lifecycle.Adoption.AcceptanceKind = "fallback_delivery"
+	report.ZeroTouch = false
+	m := newAdoptionMetrics(time.Now())
+	resolved, _ := m.add(report, "Daily docs", true, true)
+	assert.False(t, resolved, "a later real resolution must still be countable")
+	assert.Empty(t, m.resolution, "delivery-fallback acceptance is not a resolution")
+	assert.Len(t, m.evaluations, 1)
+}
+
 func TestAdoptionOTLPMetricsCountOncePerItem(t *testing.T) {
 	var mu sync.Mutex
 	var metricBodies []map[string]any
