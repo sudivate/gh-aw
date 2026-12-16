@@ -148,6 +148,32 @@ such as review IDs and label deltas. Conflicting replayed selectors fail
 explicitly. Records without required execution selectors can still have
 unsupported effect-survival checks.
 
+### Export to OpenTelemetry
+
+Add `--adoption-otlp` to send observations as `gh-aw.adoption.evaluate` spans to
+`OTEL_EXPORTER_OTLP_ENDPOINT` (OTLP/HTTP JSON, `/v1/traces`), authenticated with
+`OTEL_EXPORTER_OTLP_HEADERS`. Each observation is its own trace; it does not
+extend the source run's trace. See [OpenTelemetry attributes](/gh-aw/reference/open-telemetry-attributes/#adoption-per-item-attributes).
+
+With `--retained`, only refreshed records whose adoption, delivery, or survival
+changed are exported, plus the first successful provider check of each record.
+Re-checking an unchanged pending item sends nothing, and failed checks are not
+exported, so a scheduled run sends each decision once. Without `--retained`,
+every observation is exported.
+
+```bash
+gh aw logs --delivery --repo owner/repo --start-date -1d --output ./lifecycle-state
+gh aw logs --adoption --retained --adoption-otlp --repo owner/repo \
+  --output ./lifecycle-state --count 500 --timeout 2
+```
+
+Seed new deliveries with `--delivery`, as shown, so their first provider
+observation is exported by the retained refresh. Scheduling and persisting
+`lifecycle-state/` between runs is up to the repository. Export failures are
+reported as warnings and are not retried; the refreshed ledger is kept.
+`acceptance_kind: fallback_delivery` spans carry no `gh-aw.adoption.resolution_sec`,
+because delivery-time fallback is not a decision.
+
 ### Repository collection
 
 This repository's Metrics Collector runs deterministic collection with its

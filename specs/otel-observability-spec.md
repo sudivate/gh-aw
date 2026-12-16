@@ -1116,7 +1116,7 @@ MUST be no-ops when metrics are disabled.
 
 ### 13.1 Separate Evaluation Execution
 
-Outcome evaluation runs through `gh aw logs --adoption` after the source workflow. With `--adoption-dir`, the command writes its existing observation JSONL and a separate unified-session supplement, `adoption-session-<runID>.jsonl`, containing `lifecycle.adoption` events. Delivery, adoption, and survival remain separate fields; `acceptanceKind: fallback_delivery` is not a verified human decision. The command does not emit outcome spans. A downstream exporter that converts these events to OpenTelemetry SHOULD create its own trace.
+Outcome evaluation runs through `gh aw logs --adoption` after the source workflow. With `--adoption-dir`, the command writes its existing observation JSONL and a separate unified-session supplement, `adoption-session-<runID>.jsonl`, containing `lifecycle.adoption` events. Delivery, adoption, and survival remain separate fields; `acceptanceKind: fallback_delivery` is not a verified human decision. With `--adoption-otlp`, the command is itself such a downstream exporter: it sends one `gh-aw.adoption.evaluate` span per exported observation to `OTEL_EXPORTER_OTLP_ENDPOINT`. A downstream exporter that converts these events to OpenTelemetry SHOULD create its own trace.
 
 It MUST NOT extend the original workflow trace across hours or days when doing so would create false temporal containment.
 
@@ -1145,6 +1145,8 @@ URLs and item identifiers MUST NOT be metric dimensions.
 The implementation MAY emit aggregate outcome values as metrics described in Section 11.3.
 
 A daily or fleet summary span MAY exist as a traceable batch-processing operation. If metrics are implemented, aggregate counts and rates SHOULD be emitted as metrics rather than relying only on summary spans.
+
+An exporter that re-evaluates the same items on a schedule MUST NOT emit a span again for an item whose adoption, delivery, and survival state have not changed since its previous observation. A span for `acceptanceKind: fallback_delivery` MUST NOT carry `gh-aw.adoption.resolution_sec`. `gh aw logs --adoption --retained --adoption-otlp` meets the first requirement by comparing each refreshed retained record with its previous ledger entry.
 
 ---
 

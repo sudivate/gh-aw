@@ -254,6 +254,10 @@ The episode ID stays fixed across hops. Each child records its immediate caller'
 Consumers exporting collected adoption observations can use this attribute
 vocabulary. Lifecycle refresh does not run in conclusion; collection results are
 available through `logs --adoption` and single-run `audit --adoption`.
+`logs --adoption --adoption-otlp` exports observations as
+`gh-aw.adoption.evaluate` spans to `OTEL_EXPORTER_OTLP_ENDPOINT`. With
+`--retained`, only records whose decision changed are sent. Spans for
+delivery-fallback acceptance carry no `gh-aw.adoption.resolution_sec`.
 
 <table>
   <thead>
@@ -294,7 +298,7 @@ available through `logs --adoption` and single-run `audit --adoption`.
 ## Adoption per-item attributes
 
 Consumers can map individual decision observations onto
-<code>gh-aw.adoption.evaluation</code> spans. Execution-fact events remain distinct
+<code>gh-aw.adoption.evaluate</code> spans. Execution-fact events remain distinct
 from later adoption observations.
 
 <table>

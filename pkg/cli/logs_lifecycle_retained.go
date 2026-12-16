@@ -31,7 +31,7 @@ func runRetainedAdoptionCommand(cmd *cobra.Command, args []string) error {
 	if len(args) != 0 || !getBoolFlag(cmd, "adoption") || getStringFlag(cmd, "repo") == "" {
 		return errors.New("--retained requires --adoption and --repo, without positional workflow arguments")
 	}
-	allowed := []string{"retained", "adoption", "repo", "output", "count", "last", "timeout", "timeout-seconds", "max-github-api-rate-limit", "json", "verbose"}
+	allowed := []string{"retained", "adoption", "adoption-otlp", "repo", "output", "count", "last", "timeout", "timeout-seconds", "max-github-api-rate-limit", "json", "verbose"}
 	var invalid string
 	cmd.Flags().Visit(func(flag *pflag.Flag) {
 		if cmd.InheritedFlags().Lookup(flag.Name) != nil {
@@ -88,6 +88,7 @@ func refreshRetainedAdoption(ctx context.Context, dir, repository string, limit 
 	}
 	due := retainedLifecycleDue(records, repo, host, data.ObservedAt)
 	ctx = withOutcomeAPICache(ctx)
+	var changed []OutcomeReport
 	for _, record := range due {
 		if err := ctx.Err(); err != nil {
 			return data, err
@@ -105,10 +106,17 @@ func refreshRetainedAdoption(ctx context.Context, dir, repository string, limit 
 		}
 		records[record.ID] = *report.Lifecycle
 		data.Refreshed++
+		if adoptionObservationChanged(record, *report.Lifecycle) {
+			changed = append(changed, report)
+		} else if target := adoptionOTLPFromContext(ctx); target != nil {
+			target.skip(1)
+		}
 	}
 	if err := writeLifecycleRecords(store, records); err != nil {
 		return data, err
 	}
+	// Export after the ledger is saved; a failed export is reported, not retried.
+	exportRunAdoption(ctx, "Retained adoption", "", changed)
 	cutoff := data.ObservedAt.Add(-365 * 24 * time.Hour)
 	for _, record := range records {
 		if !strings.EqualFold(record.Repository, repo) || !strings.EqualFold(record.Host, host) || record.Delivery.At.Before(cutoff) {
