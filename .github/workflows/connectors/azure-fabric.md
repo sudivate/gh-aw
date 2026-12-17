@@ -93,7 +93,6 @@ connectors:
           /value: 100
         project:
           job-instances: /value
-          continuation-token: /continuationToken
     safe-outputs:
       run-item-job:
         credential: job-runner
@@ -206,9 +205,10 @@ import-schema:
     type, display-name and description reach the agent.
     list_item_job_instances takes the same inputs and returns the first page of
     up to 100 job instances, each required to carry the requested itemId, with
-    status, jobType, invokeType, times, failureReason and the
-    continuation-token. Pagination is not followed, so the list can be
-    incomplete; Fabric retains about 100 recent completed instances per item.
+    status, jobType, invokeType, times and failureReason. An empty value array
+    is valid. Fabric omits continuationToken on the last page, so it is not
+    projected and pagination is not followed; the list can be incomplete.
+    Fabric retains about 100 recent completed instances per item.
     failureReason and description are untrusted provider text.
     Independent workspace and item grants do not prove that an item belongs
     to a workspace; Fabric rejects a mismatched pair with ItemNotFound, and

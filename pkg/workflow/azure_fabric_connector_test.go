@@ -154,7 +154,11 @@ func TestAzureFabricReadsCorrelateIdentity(t *testing.T) {
 	jobsPath := itemPath + "/jobs/instances"
 	result, err = read.Execute(t.Context(), fabricRuntime(t, "agent", "GET", jobsPath, `{"value":[`+instance(fabricItem)+`],"continuationToken":"t"}`, 200, &calls), "mcp", "list-item-job-instances", fabricArgs())
 	require.NoError(t, err)
-	require.Contains(t, string(result.Data), `"continuation-token":"t"`)
+	require.NotContains(t, string(result.Data), "continuation")
+	// Fabric omits continuationToken on the last page, including an empty first page.
+	result, err = read.Execute(t.Context(), fabricRuntime(t, "agent", "GET", jobsPath, `{"value":[]}`, 200, &calls), "mcp", "list-item-job-instances", fabricArgs())
+	require.NoError(t, err)
+	require.JSONEq(t, `{"job-instances":[]}`, string(result.Data))
 	tooMany := strings.TrimSuffix(strings.Repeat(instance(fabricItem)+",", 101), ",")
 	for _, response := range []string{`{"value":[` + instance(fabricOtherItem) + `]}`, `{"value":[` + tooMany + `]}`} {
 		_, err := read.Execute(t.Context(), fabricRuntime(t, "agent", "GET", jobsPath, response, 200, &calls), "mcp", "list-item-job-instances", fabricArgs())
