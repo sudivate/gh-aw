@@ -109,3 +109,19 @@ Run in a private test repository, against workspace LoopEngineering on capacity 
 - **Read** (`get_item`, `list_item_job_instances`, ungranted item): passed. The reader got its token keylessly, and the ungranted item was rejected before any token was minted. The first attempt failed because `continuationToken` was projected as required evidence while Fabric omits it on the last page. That projection was removed.
 - **Staged `run-item-job`:** passed. Nothing was delivered and no Fabric job instance was created.
 - **Live `run-item-job`** (`max: 1`, protected environment): the writer got its token, and Fabric accepted the request and created one `Manual` `Pipeline` instance. The instance failed at start with `UserAccessTokenException`, because the pipeline's `LastModifiedBy` was a user, not the writer.
+- **Pipeline ownership fix:** the writer application updated the pipeline description once. A later rerun reached `Completed`.
+
+High-value scenarios:
+
+| Scenario | Result |
+| --- | --- |
+| Failure triage and self-heal: read history, explain the latest failure in an issue, request one protected rerun if it failed | Passed. The issue explained `UserAccessTokenException` and its retriability. The rerun reached `Completed`. |
+| Healthy check: the same workflow when the latest instance succeeded | Passed. It reported `Completed` and requested no rerun, so no new instance was created. |
+| Live grant enforcement: rerun requests for an item approved for reads only, and for an unapproved workspace | Passed. Both were rejected as "outside approved resources", with no retry. The token broker recorded no token request, and no Fabric instance was created. |
+| Staged guardrails: an ungranted item, a job type outside the enum, and over `max` | The job-type enum and the `max` budget are enforced in the agent's safe-outputs tool. Resource grants are not evaluated in staged preview, so an ungranted item previews as accepted. |
+
+Observations:
+
+- Connector safe-output handlers define no `validatePreview`. Staged runs therefore show neither grant rejections nor credential use. Do not treat a clean staged preview as evidence that grants are correct.
+- When the live probe was worded as a "grant probe", the agent declined to call the effect. That is a useful extra layer, but the deterministic checks are the handler grants and the protected environment.
+- `RunNotebook` was not exercised live.
