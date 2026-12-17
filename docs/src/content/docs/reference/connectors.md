@@ -1393,6 +1393,9 @@ Approve disclosure to the agent and intended GitHub audience before live use.
 
 ### Microsoft Fabric
 
+Use it to report on recent Fabric pipeline or notebook runs, explain failures in a triage
+issue, and hand an approved rerun back to Fabric through a protected environment.
+
 Import `.github/workflows/connectors/azure-fabric.md` (experimental) with exact lowercase
 GUID allowlists: `workspaces`, `items` for reads and `job-items` for runs. `job-items` is
 separate so read access never implies run access. Approve `api.fabric.microsoft.com` in
@@ -1460,6 +1463,8 @@ Warehouse `executeSQL` runs arbitrary T-SQL including writes, and Data Agent too
 arguments are per-agent and undocumented. Lakehouse, warehouse and KQL queries, DAX, Git
 integration and deployment pipelines are out of scope. Approve disclosure of item
 descriptions and failure reasons before live use.
+
+### Sentry
 
 Declaration: `.github/workflows/connectors/sentry.md`.
 
