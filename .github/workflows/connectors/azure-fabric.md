@@ -223,6 +223,10 @@ import-schema:
     The run uses the item's saved configuration. No parameters, executionData, cancellation, scheduling
     or polling are declared. The request is not idempotent and is never
     retried. Staging suppresses the request and the writer credential.
+    Fabric runs a pipeline as its LastModifiedBy identity. Unless the writer
+    application last modified the pipeline, Fabric accepts the request and then
+    fails the instance with UserAccessTokenException. Have the writer update
+    the pipeline description once before relying on this effect.
   </effects>
   <privacy>
     Item descriptions and failure reasons can contain business or data detail.

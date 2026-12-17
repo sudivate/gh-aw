@@ -100,3 +100,12 @@ Add an experimental, declaration-only connector, `.github/workflows/connectors/a
 - `run-item-job` cannot report the job instance ID, because Fabric returns it only in the `Location` header. A later `list_item_job_instances` read is needed to observe the run.
 - `list_item_job_instances` returns one page. Fabric retains only about 100 recent completed instances per item.
 - Job runs on a workspace without suitable capacity fail inside Fabric after the request is accepted. The effect reports success because Fabric returned `202`.
+- Fabric runs a pipeline as its `LastModifiedBy` identity. Unless the writer application last modified it, the accepted run fails with `UserAccessTokenException`. Operators must have the writer update the pipeline once.
+
+## Live validation
+
+Run in a private test repository, against workspace LoopEngineering on capacity `loopfabricapacity` (tenant-scoped test resources):
+
+- **Read** (`get_item`, `list_item_job_instances`, ungranted item): passed. The reader got its token keylessly, and the ungranted item was rejected before any token was minted. The first attempt failed because `continuationToken` was projected as required evidence while Fabric omits it on the last page. That projection was removed.
+- **Staged `run-item-job`:** passed. Nothing was delivered and no Fabric job instance was created.
+- **Live `run-item-job`** (`max: 1`, protected environment): the writer got its token, and Fabric accepted the request and created one `Manual` `Pipeline` instance. The instance failed at start with `UserAccessTokenException`, because the pipeline's `LastModifiedBy` was a user, not the writer.

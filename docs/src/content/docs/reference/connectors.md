@@ -1412,7 +1412,10 @@ Fabric public APIs, scoped to a security group containing both applications. Set
 - **Writer** (`writer-client-id`, default `vars.AZURE_FABRIC_WRITER_CLIENT_ID`): the least
   workspace role that can execute the granted items (Viewer cannot). Its federated
   credential trusts only the protected environment named by the consumer's literal
-  `safe-outputs.environment`.
+  `safe-outputs.environment`. Fabric runs a pipeline as its `LastModifiedBy` identity, so
+  have the writer application update the pipeline (for example its description) once;
+  otherwise Fabric accepts the run and then fails it with `UserAccessTokenException`. See
+  [set a service principal as pipeline owner](https://learn.microsoft.com/fabric/data-factory/set-pipeline-owner-tutorial).
 
 A Fabric workspace identity authenticates Fabric to data sources; it is not the caller
 identity for this connector.
@@ -1451,7 +1454,7 @@ not delivered.
 | Selection | Request | Boundary |
 | --- | --- | --- |
 | `get-item` (`get_item`) | `GET /v1/workspaces/{workspace}/items/{item}` | Response `id` and `workspaceId` must equal the request; projects ID, type, name and description. |
-| `list-item-job-instances` (`list_item_job_instances`) | `GET /v1/workspaces/{workspace}/items/{item}/jobs/instances` | First page only (at most 100); every instance must carry the requested `itemId`; returns the continuation token without following it. |
+| `list-item-job-instances` (`list_item_job_instances`) | `GET /v1/workspaces/{workspace}/items/{item}/jobs/instances` | First page only (at most 100); every instance must carry the requested `itemId`. Fabric omits the continuation token on the last page, so it is not returned or followed. |
 | `azure-fabric-run-item-job` | `POST /v1/workspaces/{workspace}/items/{item}/jobs/{Pipeline\|RunNotebook}/instances`, no body | Exact `workspaces` and `job-items` grants, `max` budget, never retried. |
 
 Fabric answers a run with `202 Accepted` and returns the job instance only in a `Location`
