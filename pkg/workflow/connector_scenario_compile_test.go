@@ -47,6 +47,7 @@ var connectorCompilerScenarios = []connectorCompilerScenario{
 	{"notion", []string{"get_page"}, "NOTION_READ_TOKEN", "notion-add-comment"},
 	{"azure-web-iq", []string{"search__news", "search__web"}, "AZURE_WEB_IQ_READ_ACCESS_TOKEN", "create-issue"},
 	{"azure-databricks", []string{"sql__execute_sql_read_only"}, "", "azure-databricks-run-job"},
+	{"azure-fabric", []string{"list_item_job_instances"}, "", "azure-fabric-run-item-job"},
 }
 
 func assertConnectorScenarioReaderSecrets(t *testing.T, scenario connectorCompilerScenario, secrets []string) {
