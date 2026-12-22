@@ -6,6 +6,7 @@ const childProcess = require("child_process");
 const { randomBytes } = require("crypto");
 const fs = require("fs");
 const { isIP } = require("net");
+const os = require("os");
 const { buildWorkflowCallId, resolveParentHopId } = require("./aw_context.cjs");
 const path = require("path");
 const { nowMs } = require("./performance_now.cjs");
@@ -1011,6 +1012,7 @@ function buildCustomOTLPAttributes() {
  * @returns {Record<string, string>} Parsed headers object
  */
 const { parseOTLPHeaders } = require("./otlp_header_helpers.cjs");
+const { resolveOTLPAuthorizationHeaders } = require("./otlp_azure_token_refresh.cjs");
 
 const EMPTY_OTLP_AUTHORIZATION_SCHEMES = new Set([
   "api-key",
@@ -1094,17 +1096,54 @@ function sendOTLPViaCurl(url, headers, body, allowRedirects = true, timeoutMs = 
     "@-",
   ];
 
+  // Headers may carry credentials, so pass them through a private file rather
+  // than argv, which other processes can read. stdin already carries the body.
+  const headerLines = [];
   for (const [key, value] of Object.entries(headers)) {
-    args.push("--header", `${key}: ${value}`);
+    if (/[\r\n]/.test(key) || /[\r\n]/.test(String(value))) {
+      throw new Error("OTLP header contains a line break");
+    }
+    headerLines.push(`${key}: ${value}\n`);
   }
-  args.push(url);
-
-  const result = childProcess.spawnSync("curl", args, {
-    input: body,
-    stdio: ["pipe", "pipe", "pipe"],
-    maxBuffer: MAX_OTLP_RESPONSE_BYTES + 4096,
-    timeout: timeoutMs,
-  });
+  let headerDir = "";
+  if (headerLines.length > 0) {
+    const prefix = path.join(os.tmpdir(), "gh-aw-otlp-");
+    try {
+      headerDir = fs.mkdtempSync(prefix);
+    } catch (error) {
+      throw new Error(`Failed to create OTLP header directory with prefix ${prefix}`, { cause: error });
+    }
+  }
+  /** @type {ReturnType<typeof childProcess.spawnSync>} */
+  let result;
+  try {
+    if (headerDir) {
+      const headerFile = path.join(headerDir, "headers");
+      const fd = fs.openSync(headerFile, "wx", 0o600);
+      try {
+        fs.writeSync(fd, headerLines.join(""));
+      } finally {
+        fs.closeSync(fd);
+      }
+      args.push("--header", `@${headerFile}`);
+    }
+    args.push(url);
+    result = childProcess.spawnSync("curl", args, {
+      input: body,
+      stdio: ["pipe", "pipe", "pipe"],
+      maxBuffer: MAX_OTLP_RESPONSE_BYTES + 4096,
+      timeout: timeoutMs,
+    });
+  } finally {
+    if (headerDir) {
+      try {
+        fs.rmSync(headerDir, { recursive: true, force: true });
+      } catch (error) {
+        // The directory is private to this user; cleanup failure must not drop the export result.
+        console.warn(`[otlp] failed to remove OTLP header directory: ${getErrorMessage(error)}`);
+      }
+    }
+  }
 
   const interrupted = result.error && "code" in result.error && (result.error.code === "ENOBUFS" || result.error.code === "ETIMEDOUT");
   if (result.error && !interrupted) {
@@ -1502,8 +1541,11 @@ async function sendOTLPSpan(
   // "this endpoint has no configured headers" in the multi-endpoint fan-out path).
   // Fall back to OTEL_EXPORTER_OTLP_HEADERS only when headersOverride is absent
   // (undefined), which is the legacy single-endpoint case.
-  const rawHeaders = headersOverride !== undefined ? headersOverride : process.env.OTEL_EXPORTER_OTLP_HEADERS || "";
-  const extraHeaders = parseOTLPHeaders(rawHeaders);
+  const configuredHeaders = headersOverride !== undefined ? headersOverride : process.env.OTEL_EXPORTER_OTLP_HEADERS || "";
+  // Swap in a fresh gh-aw-minted Azure Monitor token when the current one is near expiry.
+  let auth = await resolveOTLPAuthorizationHeaders(configuredHeaders);
+  let refreshedAfterUnauthorized = false;
+  const extraHeaders = parseOTLPHeaders(auth.headers);
   // Only bearer-authenticated exports reject redirects; uncredentialed exports keep legacy behavior.
   const rejectRedirects = Object.entries(extraHeaders).some(([key, value]) => ["authorization", "x-sentry-auth"].includes(key.toLowerCase()) && /^\s*bearer\s+\S/i.test(value));
   const signalProtocol = process.env[`OTEL_EXPORTER_OTLP_${signal.toUpperCase()}_PROTOCOL`];
@@ -1527,14 +1569,21 @@ async function sendOTLPSpan(
     return false;
   }
   // The content type must describe the encoded body, not a caller header.
-  for (const key of Object.keys(extraHeaders)) {
-    if (key.toLowerCase() === "content-type") delete extraHeaders[key];
-  }
-  const headers = { "Content-Type": protocol === "http/protobuf" ? "application/x-protobuf" : "application/json", ...extraHeaders };
+  const contentType = protocol === "http/protobuf" ? "application/x-protobuf" : "application/json";
+  /** @param {Record<string, string>} parsed */
+  const buildHeaders = parsed => {
+    for (const key of Object.keys(parsed)) {
+      if (key.toLowerCase() === "content-type") delete parsed[key];
+    }
+    return { "Content-Type": contentType, ...parsed };
+  };
+  let headers = buildHeaders(extraHeaders);
+  let retryWithRefreshedToken = false;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
-    if (attempt > 0) {
+    if (attempt > 0 && !retryWithRefreshedToken) {
       await new Promise(resolve => setTimeout(resolve, baseDelayMs * 2 ** (attempt - 1)));
     }
+    retryWithRefreshedToken = false;
     try {
       const response = hasProxyConfigured(endpoint)
         ? sendOTLPViaCurl(url, headers, sanitizedBody, !rejectRedirects, Math.min(timeoutMs, 15000))
@@ -1564,6 +1613,18 @@ async function sendOTLPSpan(
       }
       const reason = onError ? `HTTP ${response.status}` : getOTLPExportFailureReason(response);
       const msg = formatOTLPExportFailureMessage(response, reason);
+      if (response.status === 401 && auth.managed && !refreshedAfterUnauthorized) {
+        refreshedAfterUnauthorized = true;
+        const refreshed = await resolveOTLPAuthorizationHeaders(auth.headers, { forceRefresh: true });
+        if (refreshed.headers !== auth.headers) {
+          auth = refreshed;
+          headers = buildHeaders(parseOTLPHeaders(auth.headers));
+          // Retry immediately with the new token: no backoff and no retry attempt consumed.
+          retryWithRefreshedToken = true;
+          attempt--;
+          continue;
+        }
+      }
       if (response.status === 401 || response.status === 403) {
         console.warn(`OTLP export authorization failed: ${msg}. Check this collector's configured authorization header and write permissions; unchanged credentials will not be retried.`);
         recordOTLPExportError({ endpoint, status: response.status, reason });
