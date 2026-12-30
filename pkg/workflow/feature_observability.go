@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"net/url"
@@ -41,7 +42,10 @@ func resolveObservability(
 	}
 	var importedCfgs []observability.Config
 	if mainCfg.State != observability.StateDisabled {
-		importedCfgs, err = decodeImportedSections(importsResult, "observability", decodeImportedObservability)
+		mainHasAuth := mainCfg.WorkloadIdentity != nil || mainCfg.GitHubApp != nil
+		importedCfgs, err = decodeImportedSections(importsResult, "observability", func(section any) (observability.Config, error) {
+			return decodeImportedObservability(section, mainHasAuth)
+		})
 		if err != nil {
 			return observability.Resolved{}, err
 		}
@@ -49,7 +53,11 @@ func resolveObservability(
 	return observability.Resolve(mainCfg, importedCfgs, rootMetadata)
 }
 
-func decodeImportedObservability(section any) (observability.Config, error) {
+// errImportedWorkloadIdentity reports an imported workload identity that would
+// otherwise be dropped, leaving OTLP export without authentication.
+var errImportedWorkloadIdentity = errors.New("observability.otlp.workload-identity is not inherited from imports; move it to the main workflow")
+
+func decodeImportedObservability(section any, mainHasAuth bool) (observability.Config, error) {
 	// Shared markdown can use a non-object observability key unrelated to OTLP.
 	obs, ok := section.(map[string]any)
 	if !ok {
@@ -57,7 +65,11 @@ func decodeImportedObservability(section any) (observability.Config, error) {
 	}
 	if otlp, ok := obs["otlp"].(map[string]any); ok {
 		if _, exists := otlp["workload-identity"]; exists {
-			// Workload identity belongs to the main workflow and is never inherited.
+			// Workload identity belongs to the main workflow and is never inherited,
+			// because it causes the compiler to grant id-token: write.
+			if !mainHasAuth {
+				return observability.Config{}, errImportedWorkloadIdentity
+			}
 			otlp = maps.Clone(otlp)
 			delete(otlp, "workload-identity")
 			obs = maps.Clone(obs)

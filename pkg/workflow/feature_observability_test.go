@@ -288,14 +288,44 @@ func TestResolveObservability_IgnoresUnrelatedAndLocalOnlyImportSettings(t *test
 			{Path: "shared/telemetry.md", Frontmatter: map[string]any{"observability": map[string]any{"otlp": otlp}}},
 		},
 	}
-	data := &WorkflowData{}
-	resolvedObservability, resolveErr := resolveObservability(nil, imports)
+	mainIdentity := map[string]any{"provider": "google", "audience": "projects/123/locations/global/workloadIdentityPools/pool/providers/github"}
+	frontmatter := map[string]any{"observability": map[string]any{"otlp": map[string]any{"workload-identity": mainIdentity}}}
+
+	resolvedObservability, resolveErr := resolveObservability(frontmatter, imports)
 	require.NoError(t, resolveErr)
-	data.Observability = resolvedObservability
-	require.Len(t, data.Observability.Endpoints, 1)
-	assert.Equal(t, otlp["endpoint"], data.Observability.Endpoints[0].URL)
-	assert.Nil(t, data.Observability.WorkloadIdentity)
+	require.Len(t, resolvedObservability.Endpoints, 1)
+	assert.Equal(t, otlp["endpoint"], resolvedObservability.Endpoints[0].URL)
+	require.NotNil(t, resolvedObservability.WorkloadIdentity)
+	assert.Equal(t, "google", resolvedObservability.WorkloadIdentity.Provider)
 	assert.Equal(t, "not-an-object", otlp["workload-identity"])
+}
+
+func TestResolveObservability_ImportedWorkloadIdentityWithoutMainAuthFails(t *testing.T) {
+	imports := &parser.ImportsResult{
+		Frontmatters: []parser.ImportedFrontmatter{{
+			Path: "shared/otel.md",
+			Frontmatter: map[string]any{"observability": map[string]any{"otlp": map[string]any{
+				"endpoint":          "https://example.ingest.monitor.azure.com/v1/traces",
+				"workload-identity": map[string]any{"provider": "azure"},
+			}}},
+		}},
+	}
+	for name, frontmatter := range map[string]map[string]any{
+		"main omits observability":  nil,
+		"main sets only if-missing": {"observability": map[string]any{"otlp": map[string]any{"if-missing": "warn"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := resolveObservability(frontmatter, imports)
+			require.ErrorIs(t, err, errImportedWorkloadIdentity)
+			assert.ErrorContains(t, err, `import "shared/otel.md"`)
+		})
+	}
+
+	t.Run("main otlp false still skips imports", func(t *testing.T) {
+		resolved, err := resolveObservability(map[string]any{"observability": map[string]any{"otlp": false}}, imports)
+		require.NoError(t, err)
+		assert.True(t, resolved.IsDisabled())
+	})
 }
 
 func TestObservabilityReadersIgnoreAuthoredSourceWhenSliceUnset(t *testing.T) {

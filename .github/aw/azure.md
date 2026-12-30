@@ -60,7 +60,7 @@ Prefer: an existing connector, then keyless `mcp-servers:`, then a stored token.
 | Codex on Azure | `engine.auth` Azure Entra OIDC | [Auth](https://github.github.com/gh-aw/reference/auth/#codex-azure-entra-oidc) |
 | Foundry IQ, Web IQ, Azure Monitor, Azure DevOps, Teams | connectors `azure-foundry-iq`, `azure-web-iq`, `azure-monitor`, `azure-devops`, `teams`; keyless via `azure-oidc` | Route details; `../workflows/connectors/<id>.md` |
 | Foundry Toolbox, `web_search`, other Entra-protected MCP | `mcp-servers:` `type: http`, `auth.provider: azure`; read tools only | Foundry Toolbox section |
-| Run telemetry to Azure Monitor | `observability.otlp` `workload-identity.provider: azure` | [OpenTelemetry](https://github.github.com/gh-aw/reference/open-telemetry/#azure-workload-identity-federation) |
+| Run telemetry to Azure Monitor | `observability.otlp` `workload-identity.provider: azure` in the main workflow (not inherited from imports) | [OpenTelemetry](https://github.github.com/gh-aw/reference/open-telemetry/#azure-workload-identity-federation) |
 | Azure resource inventory | Azure MCP, `--read-only`; `shared/azure-auth.md` with `azure-mcp: true` | Route details |
 | Agent 365 governance | `azure-oidc` with `azure-agent-id` | Entra Agent ID section |
 | User's Microsoft 365 data (Work IQ) | **No supported keyless path**: delegated permissions only | Stop and report |
